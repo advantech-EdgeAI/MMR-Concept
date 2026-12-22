@@ -127,6 +127,12 @@ def main(argv=None):
             kit_exec(f"_MMR_SCRIPT_PATH = {path!r}\nexec(open({path!r}).read(), globals())\n", timeout=180.0)
             r = wait_until(lambda: (lambda s: s if s.get("stage_loaded") else None)(api("state()")), 300, 3)
             r = r or {"ok": False, "error": "script loaded but stage not ready after 300 s"}
+            if r.get("ok"):
+                # also when the stage was already open; a missing viewport is not a load failure
+                cam = api("show_demo_camera()")
+                r["camera"] = cam.get("camera")
+                if not cam.get("ok"):
+                    r["camera_warning"] = cam.get("error")
             r["script"] = path
         elif a.cmd == "reset":
             r = api(f"reset_yogurt({a.dx!r}, {a.dy!r})")

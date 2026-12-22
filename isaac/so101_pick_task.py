@@ -54,6 +54,7 @@ from curobo.wrap.reacher.motion_gen import MotionGen, MotionGenConfig, MotionGen
 _HERE = os.path.dirname(globals().get("_MMR_SCRIPT_PATH", "/workspaces/mmr_yogurt_demo/isaac/so101_pick_task.py"))
 _SCENE_DIR = os.environ.get("MMR_SCENE_DIR", os.path.join(os.path.dirname(_HERE), "scene", "Sunny_2F"))
 STAGE_PATH = os.path.join(_SCENE_DIR, os.environ.get("MMR_STAGE_FILE", "amr_arm_demo.usd"))  # opened if not already current
+DEMO_CAMERA = "/root/cam3"          # `mmr.py load` switches the viewport to this camera
 CFG_PATH   = os.path.join(_SCENE_DIR, os.environ.get("MMR_CUROBO_CFG", "so101_workshop_curobo.yml"))
 _LOG_DIR   = os.environ.get("MMR_LOG_DIR", "/workspaces/tmp")
 os.makedirs(_LOG_DIR, exist_ok=True)
@@ -1195,6 +1196,22 @@ class MmrApi:
             out["yogurt_offset_cm"] = [round(float(dx), 2), round(float(dy), 2)]
             out["yogurt_world"] = [round(float(v), 2) for v in yc]
         return out
+
+    # ---------------------------------------------------------------- view --
+    def show_demo_camera(self):
+        """Point the active viewport at DEMO_CAMERA (called by `mmr.py load`)."""
+        st = stage()
+        if st is None or not st.GetPrimAtPath(DEMO_CAMERA).IsValid():
+            return self._err(f"camera {DEMO_CAMERA} not in the open stage")
+        try:
+            from omni.kit.viewport.utility import get_active_viewport
+            vp = get_active_viewport()
+        except ImportError:
+            vp = None
+        if vp is None:
+            return self._err("no active viewport")
+        vp.camera_path = DEMO_CAMERA
+        return {"ok": True, "camera": str(vp.camera_path)}
 
     def result(self, tail=8):
         t = getattr(builtins, "_SO101_TASK", None)
