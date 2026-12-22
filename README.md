@@ -134,14 +134,10 @@ skills/yogurt-pick/scripts/mmr.py fixed client (Python stdlib only)
 
 ## Assets
 
-`scene/` is about 252 MB. `scene/assets/yougurt_shaded.usdz` alone is 108 MB, over
+`scene/` is about 243 MB. `scene/assets/yougurt_shaded.usdz` alone is 108 MB, over
 GitHub's 100 MB file limit, so the binary scene files are stored with Git LFS (run
 `git lfs install` before cloning). The arm's URDF
 is included without its meshes, which cuRobo does not load here.
-
-Two material files the scene refers to, `scene/Sunny_2F/mdls/ramp.mdl` and
-`transform_color.mdl`, are NVIDIA proprietary and are not included. Without them
-the materials that use them may not render correctly.
 
 ## License
 
