@@ -65,11 +65,13 @@ that contains this file.
 
 Never retry more than once per user request. Never call `pick` while
 `task_running` is true. `stop` pauses the simulation where it is; `home` stops
-the timeline, which returns the arm and the yogurt to their authored poses.
+the timeline, which returns the arm, the AMR and the yogurt to their authored poses.
 
 ## Notes
 
 - Success is judged by the simulator from the true bottle pose (a scoring
   shortcut a real robot would not have).
-- The demo arm and AMR do not drive anywhere: this skill covers only the
-  arm's pick-and-place.
+- This skill covers only the arm's pick-and-place. To drive the robot base, use the
+  `amr-drive` skill.
+- The pick works only with the AMR at its start pose and is refused elsewhere.
+  `reset` and `home` put the AMR back there (a simulation reset, not a drive).

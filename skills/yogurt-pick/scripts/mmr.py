@@ -11,8 +11,9 @@ JSON object on stdout and exits 0 on success, 1 on error.
   mmr.py reset [--dx CM] [--dy CM]     place the yogurt (offset from its original pose)
   mmr.py pick [--wait] [--timeout S]   start the pick-and-place task
   mmr.py result                        result of the current / last run
+  mmr.py drive [--forward M] [--turn DEG]   drive the AMR: turn (+ = left), then straight (+ = forward)
   mmr.py stop                          cancel the running task, pause the sim
-  mmr.py home                          reset the scene (arm back to HOME)
+  mmr.py home                          reset the scene (arm back to HOME, AMR back to its start)
 
 Environment: MMR_HOST (default 127.0.0.1), MMR_PORT (default 8226).
 Standard library only.
@@ -111,6 +112,10 @@ def main(argv=None):
     p.add_argument("--wait", action="store_true", help="block until the run finishes")
     p.add_argument("--timeout", type=float, default=900.0)
     p.add_argument("--poll", type=float, default=5.0)
+    p = sub.add_parser("drive")
+    p.add_argument("--forward", type=float, default=0.0, help="m, negative = backward")
+    p.add_argument("--turn", type=float, default=0.0, help="deg, positive = left, done before the straight part")
+    p.add_argument("--timeout", type=float, default=120.0)
     sub.add_parser("result")
     sub.add_parser("stop")
     sub.add_parser("home")
@@ -151,6 +156,13 @@ def main(argv=None):
                                                  "(GUI button?)", "run_id": rid}
                 r = res or {"ok": False, "error": f"timeout after {a.timeout:.0f} s", "run_id": rid,
                             "hint": "check `mmr.py result`, or `mmr.py stop`"}
+        elif a.cmd == "drive":
+            r = api(f"start_drive({a.forward!r}, {a.turn!r})")
+            if r.get("ok"):
+                did = r["drive_id"]
+                r = wait_until(lambda: (lambda x: x if x.get("status") == "done" else None)(api("drive_result()")),
+                               a.timeout, 1.0)
+                r = r or {"ok": False, "error": f"timeout after {a.timeout:.0f} s: run `mmr.py stop`", "drive_id": did}
         elif a.cmd == "result":
             r = api("result()")
         elif a.cmd == "stop":

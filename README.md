@@ -2,9 +2,10 @@
 
 A conceptual example of controlling a mobile manipulator robot (MMR: an AMR
 base carrying an SO-101 arm) in NVIDIA Isaac Sim from an LLM agent. The agent
-([Hermes Agent](https://github.com/NousResearch/hermes-agent)) gets one skill,
-`yogurt-pick`: pick the yogurt bottle off the table and drop it into the KLT
-box on the robot.
+([Hermes Agent](https://github.com/NousResearch/hermes-agent)) gets two skills:
+
+- `yogurt-pick`: pick the yogurt bottle up and drop it into the KLT box on the robot.
+- `amr-drive`: drive the robot base (forward, backward, turn in place).
 
 ```
 Hermes Agent --(runs a terminal command)--> skills/yogurt-pick/scripts/mmr.py <cmd>
@@ -17,8 +18,8 @@ Hermes Agent --(runs a terminal command)--> skills/yogurt-pick/scripts/mmr.py <c
 
 The agent never writes code for the simulator. It runs a fixed client whose
 commands map to a small JSON API (`state`, `reset_yogurt`, `start_pick`,
-`result`, `stop`, `reset_scene`). The procedure and the failure handling live in
-the skill file (`skills/yogurt-pick/SKILL.md`), and the motion itself lives in
+`result`, `start_drive`, `drive_result`, `stop`, `reset_scene`). The procedure and the failure handling live in
+the skill files (`skills/*/SKILL.md`), and the motion itself lives in
 tested code.
 
 ## What the task does
@@ -35,6 +36,19 @@ tested code.
 
 The Script Editor window "SO-101 Pick Task" offers the same run with sliders,
 for people instead of agents.
+
+## How the AMR drives
+
+`mmr.py drive` writes `linearVelocity` / `angularVelocity` of the
+`DifferentialController` node in the AMR's own action graph
+(`/root/AMR50_v3_Advantech/differential_drive`), which commands the two drive wheels.
+A small loop closes on distance and heading. Before moving, the planned path is checked
+against the scene's colliders, and the drive is refused if it is blocked. Feedback and
+obstacle check use simulator truth (no odometry, no lidar).
+
+The first drive disconnects those two inputs from the graph's ROS 2 twist subscriber (in
+the session layer), so **the AMR no longer follows the ROS twist topic** until the stage is
+reopened.
 
 ## Results (measured)
 
@@ -72,9 +86,10 @@ export MMR_EXTRA_SYSPATH=/path/to/curobo/src
 python3 skills/yogurt-pick/scripts/mmr.py load
 python3 skills/yogurt-pick/scripts/mmr.py reset --dx -1 --dy -1
 python3 skills/yogurt-pick/scripts/mmr.py pick --wait
+python3 skills/yogurt-pick/scripts/mmr.py drive --forward -0.5
 
 # 4. give the skill to Hermes Agent
-cp -r skills/yogurt-pick ~/.hermes/skills/
+cp -r skills/yogurt-pick skills/amr-drive ~/.hermes/skills/   # amr-drive uses yogurt-pick's client
 export MMR_SCRIPT=$PWD/isaac/so101_pick_task.py   # the copied client cannot find it by itself
 ```
 
@@ -117,6 +132,15 @@ safe.
   12 plays), and the frame rate dropped. The task deactivates these graphs in the
   session layer, so **those ROS topics do not publish** while it is in use. Only
   restarting Isaac Sim clears render products that already leaked.
+- **The AMR's action graph computed wheel speeds but no wheel turned.** Its
+  `ArticulationController` targets `chassis_link`, while the articulation root is the
+  prim above it. Isaac Sim 6.2 rejects that on every tick. The task sets `robotPath`.
+- A parked AMR falls asleep in PhysX and a new wheel target does not wake it; the task
+  calls `wake_up`.
+- The AMR's casters have strong velocity drives (a brake) and friction 1.0. In drive mode
+  the task lowers both in the session layer; otherwise turning in place is very slow.
+- A pose authored in the session layer hides the poses PhysX writes to the root layer: the
+  KLT box looked left behind while its physics body moved with the AMR.
 - Decorative plants and spare bottles in the room are deactivated the same way
   (`DEACTIVATE_PRIMS`); floor, walls, tables and chairs stay.
 - `timeline.stop()` restores pre-play transforms on the next update. Stop,
@@ -128,7 +152,8 @@ safe.
 isaac/so101_pick_task.py          task + mmr_api + Script Editor UI (runs inside Isaac Sim)
 scene/Sunny_2F/amr_arm_demo.usd   the stage, with the cuRobo config and the arm URDF
 scene/AMR50/, scene/assets/       the AMR and yogurt models the stage refers to
-skills/yogurt-pick/SKILL.md       the agent skill
+skills/yogurt-pick/SKILL.md       the pick skill
+skills/amr-drive/SKILL.md         the drive skill (uses the same client)
 skills/yogurt-pick/scripts/mmr.py fixed client (Python stdlib only)
 ```
 

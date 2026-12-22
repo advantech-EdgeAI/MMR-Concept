@@ -39,8 +39,8 @@ for _p in reversed([p for p in os.environ.get("MMR_EXTRA_SYSPATH", _DEFAULT_EXTR
 import numpy as np
 import torch
 import omni.usd, omni.kit.app, omni.timeline
-from pxr import Usd, UsdGeom, Gf, UsdPhysics, PhysxSchema, PhysicsSchemaTools
-from omni.physx import get_physx_interface, get_physx_simulation_interface
+from pxr import Usd, UsdGeom, UsdShade, UsdUtils, Gf, UsdPhysics, PhysxSchema, PhysicsSchemaTools
+from omni.physx import get_physx_interface, get_physx_simulation_interface, get_physx_scene_query_interface
 from isaacsim.core.prims import Articulation, RigidPrim
 from curobo.types.base import TensorDeviceType
 from curobo.types.robot import JointState
@@ -342,10 +342,16 @@ def remove_attach_joint():
     return removed
 
 
-def apply_preplay_overrides():
+def apply_preplay_overrides(anchor=True):
     """Everything here MUST run while the timeline is stopped, and is written to
-    the SESSION layer only. Each step is idempotent (safe to re-run)."""
+    the SESSION layer only. Each step is idempotent (safe to re-run).
+    anchor=True fixes the AMR and the arm base to the world (pick);
+    anchor=False leaves the AMR free on its wheels with the arm on it (drive)."""
     st = stage()
+    if anchor:
+        _amr_drive_mode(False)
+    else:
+        release_amr()
     with Usd.EditContext(st, st.GetSessionLayer()):
         for pth in DEACTIVATE_PRIMS:
             prim = st.GetPrimAtPath(pth)
@@ -361,7 +367,7 @@ def apply_preplay_overrides():
         PhysxSchema.PhysxContactReportAPI.Apply(st.GetPrimAtPath(YOGURT)).CreateThresholdAttr().Set(0.0)
         say(f"contact reports on {n} SO-101 bodies + yogurt")
         # anchor the AMR chassis to the world (stops it rocking on its wheels)
-        if ANCHOR_AMR:
+        if ANCHOR_AMR and anchor:
             if st.GetPrimAtPath(ANCHOR_JOINT).IsValid():
                 st.RemovePrim(ANCHOR_JOINT)
             ch = st.GetPrimAtPath(AMR_BODY + "/chassis_link")
@@ -376,7 +382,7 @@ def apply_preplay_overrides():
             fj.CreateLocalPos1Attr().Set(Gf.Vec3f(0, 0, 0))
             fj.CreateLocalRot1Attr().Set(Gf.Quatf(1, 0, 0, 0))
             say(f"AMR chassis anchored to world, quat wxyz {np.round(np.array(ANCHOR_QUAT_WXYZ) / nq, 5).tolist()}")
-        if ARM_FIX_TO_WORLD and ANCHOR_AMR and st.GetPrimAtPath(ARM_AMR_JOINT).IsValid():
+        if ARM_FIX_TO_WORLD and ANCHOR_AMR and anchor and st.GetPrimAtPath(ARM_AMR_JOINT).IsValid():
             cj = UsdPhysics.FixedJoint(st.GetPrimAtPath(ARM_AMR_JOINT))
             # anchor at the base's authored world pose (measured: in 6.2 the anchored chassis stays at its
             # authored pose, so the arm base does too; frames that disagree with the body pose explode)
@@ -453,12 +459,20 @@ def apply_preplay_overrides():
             j = UsdPhysics.FixedJoint(st.GetPrimAtPath(SMALL_KLT + "/FixedJoint"))
             b0 = st.GetPrimAtPath(j.GetBody0Rel().GetTargets()[0])
             inv0 = UsdGeom.Xformable(b0).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).GetInverse()
-            lp = j.GetLocalPos0Attr().Get()
-            j.GetLocalPos0Attr().Set(Gf.Vec3f(*(Gf.Vec3d(lp) + inv0.TransformDir(dw))))
             invp = UsdGeom.Xformable(kp.GetParent()).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).GetInverse()
             ta = kp.GetAttribute("xformOp:translate")
             tv = ta.Get()
-            ta.Set(type(tv)(*(Gf.Vec3d(tv) + invp.TransformDir(dw))))
+            tn = type(tv)(*(Gf.Vec3d(tv) + invp.TransformDir(dw)))
+            # Not in the session layer: PhysX writes the moving pose to the root layer, and a
+            # stronger session value would hide it (the box would look left behind when the AMR
+            # drives). In memory only, never saved.
+            sp = st.GetSessionLayer().GetPrimAtPath(kp.GetPath())
+            if sp and "xformOp:translate" in sp.properties:
+                kp.RemoveProperty("xformOp:translate")
+            with Usd.EditContext(st, st.GetRootLayer()):
+                ta.Set(tn)
+            kw = UsdGeom.Xformable(kp).ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()
+            j.GetLocalPos0Attr().Set(Gf.Vec3f(inv0.Transform(kw)))     # joint frame = where the box is now
             nmin, nmax = _r(kp)
             say(f"KLT fit-amr: x{k:.3f}, long side {ksz[wax]:.2f} -> {nmax[wax] - nmin[wax]:.2f} (chassis {cmax[wax] - cmin[wax]:.2f}), shift {d[wax]:+.2f}")
 
@@ -1023,6 +1037,7 @@ async def main():
         await ensure_stage()
         if remove_attach_joint():
             say("removed a stale attach joint from an earlier run")
+        builtins._MMR_DRIVE_READY = False    # the anchors below must be released before the next drive
         apply_preplay_overrides()
         q0 = home_q0_from_usd()
         say(f"HOME q0 (USD drive targets) deg {np.round(np.degrees(q0), 2).tolist()}")
@@ -1137,9 +1152,15 @@ def set_yogurt_offset_base_cm(dx_cm, dy_cm):
     _yg_translate_attr().Set(_yg_original() + d_local)
 
 
-def task_running():
-    t = getattr(builtins, "_SO101_TASK", None)
+def drive_running():
+    t = getattr(builtins, "_MMR_DRIVE_TASK", None)
     return t is not None and not t.done()
+
+
+def task_running():
+    """True while a pick or a drive is in progress."""
+    t = getattr(builtins, "_SO101_TASK", None)
+    return (t is not None and not t.done()) or drive_running()
 
 
 def start_task():
@@ -1154,9 +1175,295 @@ def start_task():
 
 
 def stop_task():
-    t = getattr(builtins, "_SO101_TASK", None)
-    if t is not None and not t.done():
-        t.cancel()
+    for name in ("_SO101_TASK", "_MMR_DRIVE_TASK"):
+        t = getattr(builtins, name, None)
+        if t is not None and not t.done():
+            t.cancel()
+
+
+# ================================================================ AMR drive ===
+# The AMR is driven through its own action graph: we write linearVelocity and
+# angularVelocity of the DifferentialController node, which feeds the
+# ArticulationController node of the two drive wheels (joint_L, joint_R).
+AMR_CHASSIS = AMR_BODY + "/chassis_link"
+DRIVE_GRAPH = AMR_BODY + "/differential_drive"
+DRIVE_MAX_M = 3.0            # per command
+DRIVE_MAX_TURN_DEG = 180.0   # per command
+DRIVE_V, DRIVE_V_MIN = 0.25, 0.05      # m/s
+DRIVE_W, DRIVE_W_MIN = 0.6, 0.12       # rad/s
+DRIVE_TOL_M, DRIVE_TOL_RAD = 0.01, math.radians(0.7)
+DRIVE_MARGIN_CM = 2.0
+# robot outline in the chassis frame (cm), measured with PhysX overlap queries at arm HOME:
+# (min xyz, max xyz) of the body with the KLT box, and of the arm reaching over the front
+DRIVE_BOXES = (((-27, -22, 3), (27, 31, 46)), ((26, 7, 43), (44, 18, 55)))
+
+
+# The asset puts velocity drives (target 0) with this much damping on the unpowered
+# casters: 1e6 on the rolling joints, 1e5 on the swivels. That works as a brake: the
+# casters skid, and a turn in place barely moves. While driving, use light damping.
+CASTER_DAMPING = {"wheel": 10.0, "bracket": 100.0}
+# They also have friction 1.0 against the floor. A turn in place drags them sideways: in 2 s
+# at 0.6 rad/s the AMR turned 29 deg, against 53 deg with this friction (n = 1 each).
+CASTER_FRICTION = 0.05
+CASTER_MATERIAL = "/World/MMRCasterMaterial"
+DRIVE_WHEEL_DAMPING = 1.0e4      # authored 1e3: the wheels lagged far behind the command
+
+
+def _amr_drive_mode(driving):
+    """Set the drive-mode joint damping and caster friction (session layer), or go back to
+    the asset's values."""
+    st = stage()
+    with Usd.EditContext(st, st.GetSessionLayer()):
+        vals = {f"joint_{c}_{k}": v for c in ("fl", "fr", "bl", "br") for k, v in CASTER_DAMPING.items()}
+        vals.update(joint_L=DRIVE_WHEEL_DAMPING, joint_R=DRIVE_WHEEL_DAMPING)
+        for jn, v in vals.items():
+            a = UsdPhysics.DriveAPI.Get(st.GetPrimAtPath(f"{AMR_BODY}/{jn}"), "angular").GetDampingAttr()
+            if driving:
+                a.Set(v)
+            else:
+                a.Clear()
+        if driving:
+            mat = UsdShade.Material.Define(st, CASTER_MATERIAL)
+            pm = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
+            pm.CreateStaticFrictionAttr(CASTER_FRICTION)
+            pm.CreateDynamicFrictionAttr(CASTER_FRICTION)
+            PhysxSchema.PhysxMaterialAPI.Apply(mat.GetPrim()).CreateFrictionCombineModeAttr("min")
+        for c in ("FL", "FR", "BL", "BR"):
+            col = st.GetPrimAtPath(f"{AMR_BODY}/{c}_Wheel_Link/Cylinder")
+            if driving:
+                UsdShade.MaterialBindingAPI.Apply(col).Bind(mat, UsdShade.Tokens.strongerThanDescendants, "physics")
+            else:
+                sp = st.GetSessionLayer().GetPrimAtPath(col.GetPath())
+                if sp and "material:binding:physics" in sp.relationships:
+                    col.RemoveProperty("material:binding:physics")
+
+
+def release_amr():
+    """Undo the pick's world anchors: free the AMR and put the arm base back on it."""
+    st = stage()
+    with Usd.EditContext(st, st.GetSessionLayer()):
+        # couple the arm to the chassis before the world joints go away
+        cj = st.GetPrimAtPath(ARM_AMR_JOINT)
+        if cj.IsValid() and not cj.IsActive():
+            cj.SetActive(True)
+        for p in (ARM_WORLD_JOINT, ANCHOR_JOINT):
+            if st.GetPrimAtPath(p).IsValid():
+                st.RemovePrim(p)
+    _amr_drive_mode(True)
+
+
+def _amr_pose():
+    """Chassis position (cm), yaw (rad) and quaternion wxyz, from PhysX."""
+    t = get_physx_interface().get_rigidbody_transformation(AMR_CHASSIS)
+    if not t["ret_val"]:
+        return None
+    x, y, z, w = t["rotation"]
+    return np.array(t["position"], float), math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)), (w, x, y, z)
+
+
+def _amr_start():
+    """Authored chassis pose (cm, yaw), read from the file so that motion never changes it."""
+    sid = omni.usd.get_context().get_stage_id()
+    c = getattr(builtins, "_MMR_AMR_START", None)
+    if c is None or c[0] != sid:
+        st = Usd.Stage.Open(stage().GetRootLayer().realPath)
+        m = UsdGeom.Xformable(st.GetPrimAtPath(AMR_CHASSIS)).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        d = m.TransformDir(Gf.Vec3d(1, 0, 0))
+        c = (sid, np.array(m.ExtractTranslation(), float), math.atan2(d[1], d[0]))
+        builtins._MMR_AMR_START = c
+    return c[1], c[2]
+
+
+def _wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def amr_offset():
+    """AMR displacement from its start pose, in the start frame."""
+    p0, y0 = _amr_start()
+    cur = None if omni.timeline.get_timeline_interface().is_stopped() else _amr_pose()
+    if cur is None:
+        return {"forward_m": 0.0, "left_m": 0.0, "turn_deg": 0.0, "at_start": True}
+    d, c, sn = (cur[0] - p0) / 100.0, math.cos(y0), math.sin(y0)
+    f, l, a = d[0] * c + d[1] * sn, -d[0] * sn + d[1] * c, math.degrees(_wrap(cur[1] - y0))
+    return {"forward_m": round(float(f), 3), "left_m": round(float(l), 3), "turn_deg": round(a, 1),
+            "at_start": bool(math.hypot(f, l) < 0.02 and abs(a) < 2.0)}
+
+
+def _drive_hits(pos, yaw):
+    """Obstacles touching the robot's outline if the chassis were at pos (cm), yaw (rad)."""
+    import carb
+    q = get_physx_scene_query_interface()
+    found = set()
+
+    def cb(h):
+        b = h.rigid_body
+        if b.startswith((AMR_BODY, ROBOT, SMALL_KLT)):
+            return True
+        if b.startswith(YOGURT):
+            yp = get_physx_interface().get_rigidbody_transformation(YOGURT)["position"]
+            c, now = _amr_pose()[0], np.array(yp, float)
+            if now[2] > 3.0 and np.linalg.norm(now[:2] - c[:2]) < 40.0:
+                return True          # riding in the KLT box
+        found.add(b)
+        return True
+    c, s = math.cos(yaw), math.sin(yaw)
+    for lo, hi in DRIVE_BOXES:
+        m = [(a + b) / 2 for a, b in zip(lo, hi)]
+        e = [(b - a) / 2 + (DRIVE_MARGIN_CM if i < 2 else 0.0) for i, (a, b) in enumerate(zip(lo, hi))]
+        q.overlap_box(carb.Float3(*e), carb.Float3(float(pos[0] + c * m[0] - s * m[1]),
+                                                   float(pos[1] + s * m[0] + c * m[1]), float(pos[2] + m[2])),
+                      carb.Float4(0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2)), cb, False)
+    return sorted(found)
+
+
+def _path_blocked(pos, yaw, turn, dist):
+    """Walk the planned path (turn, then straight). None if free, else where it is blocked."""
+    n = int(abs(turn) / math.radians(5)) + 1
+    for i in range(1, n + 1):
+        h = _drive_hits(pos, yaw + turn * i / n)
+        if h:
+            return {"blocked_by": h, "clear_turn_deg": round(math.degrees(turn * (i - 1) / n), 1), "clear_forward_m": 0.0}
+    yaw += turn
+    n = int(abs(dist) / 0.03) + 1
+    for i in range(1, n + 1):
+        d = dist * i / n
+        h = _drive_hits(pos + 100 * d * np.array([math.cos(yaw), math.sin(yaw), 0.0]), yaw)
+        if h:
+            return {"blocked_by": h, "clear_turn_deg": round(math.degrees(turn), 1),
+                    "clear_forward_m": round(dist * (i - 1) / n, 2)}
+    return None
+
+
+def _drive_cmd(v, w):
+    """Write a body velocity (m/s, rad/s) into the AMR's DifferentialController node."""
+    import omni.graph.core as og
+    dc = DRIVE_GRAPH + "/differential_controller.inputs:"
+    og.Controller.set(og.Controller.attribute(dc + "linearVelocity"), float(v))
+    og.Controller.set(og.Controller.attribute(dc + "angularVelocity"), float(w))
+    # a parked AMR falls asleep in PhysX and a new wheel target alone does not wake it
+    sid = UsdUtils.StageCache.Get().GetId(stage()).ToLongInt()
+    get_physx_simulation_interface().wake_up(sid, PhysicsSchemaTools.sdfPathToInt(AMR_CHASSIS))
+
+
+def _setup_drive_graph():
+    """Take the two velocity inputs over from the ROS 2 twist subscriber, and point the
+    ArticulationController at the articulation root (the asset names chassis_link, one level
+    below it, which Isaac Sim 6.2 rejects: no wheel would ever get a command)."""
+    import omni.graph.core as og
+    st = stage()
+    c = og.Controller
+    with Usd.EditContext(st, st.GetSessionLayer()):
+        for k in ("linearVelocity", "angularVelocity"):
+            a = c.attribute(f"{DRIVE_GRAPH}/differential_controller.inputs:{k}")
+            for src in a.get_upstream_connections():
+                c.disconnect(src, a)
+        c.set(c.attribute(DRIVE_GRAPH + "/articulation_controller.inputs:robotPath"), AMR_BODY)
+
+
+async def drive_main(forward_m, turn_deg, out):
+    """Turn in place, then go straight. Closed loop on the simulator's chassis pose
+    (stands in for odometry). Fills `out`; returns True on success."""
+    tl = omni.timeline.get_timeline_interface()
+    t0 = time.perf_counter()
+
+    def count(_dt):
+        _PHYS["n"] += 1
+    psub = get_physx_interface().subscribe_physics_step_events(count)     # step() needs it
+    yg = None
+    try:
+        if tl.is_stopped() or not getattr(builtins, "_MMR_DRIVE_READY", False):
+            # After a pick the AMR is anchored to the world, and removing that joint while playing
+            # does not free it (PhysX keeps the fixed base). Restart the simulation: the AMR and
+            # the arm are at their start poses then anyway; only the yogurt has to be put back.
+            if not tl.is_stopped():
+                yg = get_physx_interface().get_rigidbody_transformation(YOGURT)
+                tl.stop()
+                await frames(3)
+            apply_preplay_overrides(anchor=False)
+            _setup_drive_graph()
+            builtins._MMR_DRIVE_READY = True
+        _drive_cmd(0, 0)
+        if not tl.is_playing():
+            tl.play()
+            await frames(2)
+        if yg is not None and yg["ret_val"]:
+            x, y, z, w = yg["rotation"]
+            rp = RigidPrim(prim_paths_expr=YOGURT, name="mmr_drive_yogurt")
+            rp.initialize()
+            rp.set_world_poses(np.array([list(yg["position"])], np.float32), np.array([[w, x, y, z]], np.float32))
+            rp.set_velocities(np.zeros((1, 6), np.float32))
+        await step(90)
+        p0, y0, _ = _amr_pose()
+        base0 = np.array(get_physx_interface().get_rigidbody_transformation(BASE)["position"], float)
+        gap0 = float(np.linalg.norm(base0 - p0))
+        turn = math.radians(turn_deg)
+        b = _path_blocked(p0, y0, turn, forward_m)
+        if b:
+            out.update(reason="BLOCKED", moved=False, **b)
+            return False
+        goal_yaw, turned, last_yaw = y0 + turn, 0.0, y0
+        for kind, target in (("turn", turn), ("straight", forward_m)):
+            if target == 0:
+                continue
+            s0, best, t_best, sgn = _amr_pose()[0], None, time.perf_counter(), math.copysign(1, target)
+            while True:
+                pos, yaw, _ = _amr_pose()
+                turned += _wrap(yaw - last_yaw)
+                last_yaw = yaw
+                yerr = turn - turned
+                gap = np.array(get_physx_interface().get_rigidbody_transformation(BASE)["position"], float) - pos
+                if abs(float(np.linalg.norm(gap)) - gap0) > 1.0:
+                    out["reason"] = "ARM_DETACHED"
+                    return False
+                if kind == "turn":
+                    rem, tol = yerr, DRIVE_TOL_RAD
+                    v, w = 0.0, math.copysign(min(DRIVE_W, max(DRIVE_W_MIN, 1.5 * abs(rem))), rem)
+                    ahead = _drive_hits(pos, yaw + sgn * math.radians(4)) if abs(rem) > math.radians(4) else []
+                else:
+                    u = np.array([math.cos(goal_yaw), math.sin(goal_yaw)])
+                    rem, tol = target - float((pos - s0)[:2] @ u) / 100.0, DRIVE_TOL_M
+                    v = math.copysign(min(DRIVE_V, max(DRIVE_V_MIN, 1.2 * abs(rem))), rem)
+                    w = min(max(2.0 * yerr, -0.4), 0.4)
+                    ahead = (_drive_hits(pos + sgn * 6.0 * np.array([*u, 0.0]), yaw) if abs(rem) > 0.06 else [])
+                if abs(rem) <= tol:
+                    break
+                if ahead:
+                    out.update(reason="BLOCKED", moved=True, blocked_by=ahead)
+                    return False
+                if best is None or abs(rem) < best - tol / 2:
+                    best, t_best = abs(rem), time.perf_counter()
+                elif time.perf_counter() - t_best > 6.0:
+                    out["reason"] = "STALLED"
+                    return False
+                _drive_cmd(v, w)
+                await step(2)
+            _drive_cmd(0, 0)
+            await step(30)
+        out["reason"] = "OK"
+        return True
+    except asyncio.CancelledError:
+        out["reason"] = "CANCELLED"
+        return False
+    except Abort as e:
+        out.update(reason="ABORT", error=str(e))
+        return False
+    except Exception as e:
+        out.update(reason="ERROR", error=f"{type(e).__name__}: {e}")
+        return False
+    finally:
+        try:
+            _drive_cmd(0, 0)
+            if out.get("reason") not in ("CANCELLED", "ABORT", "ERROR"):
+                await step(30)
+        except Exception as e:
+            out.setdefault("error", f"stopping: {e}")
+        psub = None
+        cur = _amr_pose()
+        if cur is not None:
+            out["amr_quat_wxyz"] = [round(float(v), 5) for v in cur[2]]
+        out["amr"] = amr_offset()
+        out["duration_s"] = round(time.perf_counter() - t0, 1)
 
 
 # =============================================================== agent API ===
@@ -1169,7 +1476,7 @@ import re as _re
 
 
 class MmrApi:
-    VERSION = "0.1.0"
+    VERSION = "0.2.0"
 
     def _err(self, msg, **kw):
         return {"ok": False, "error": msg, **kw}
@@ -1195,6 +1502,8 @@ class MmrApi:
             _, _, yc = world_aabb(YOGURT)
             out["yogurt_offset_cm"] = [round(float(dx), 2), round(float(dy), 2)]
             out["yogurt_world"] = [round(float(v), 2) for v in yc]
+            out["amr"] = amr_offset()
+            out["drive_running"] = drive_running()
         return out
 
     # ---------------------------------------------------------------- view --
@@ -1287,6 +1596,10 @@ class MmrApi:
         st = stage()
         if st is None or not st.GetPrimAtPath(YOGURT).IsValid():
             return self._err("stage not loaded")
+        a = amr_offset()
+        if not a["at_start"]:
+            return self._err("the AMR is not at its start pose, where the pick works: call reset_yogurt "
+                             "or reset_scene first (both put the AMR back)", amr=a)
         dx, dy = yogurt_offset_base_cm()
         cx, cy = _clamp_offset(dx, dy)
         if abs(cx - dx) > 0.05 or abs(cy - dy) > 0.05:
@@ -1298,6 +1611,38 @@ class MmrApi:
             w.status.text = f"running (agent run {builtins._MMR_RUN_ID})..."
             builtins._SO101_TASK.add_done_callback(w._done)
         return {"ok": True, "run_id": builtins._MMR_RUN_ID, "yogurt_offset_cm": [round(dx, 2), round(dy, 2)]}
+
+    def start_drive(self, forward_m=0.0, turn_deg=0.0):
+        """Drive the AMR: turn in place (+ = left), then go straight (+ = forward).
+        Returns at once; poll drive_result()."""
+        f, t = float(forward_m), float(turn_deg)
+        if task_running():
+            return self._err("task already running")
+        if getattr(builtins, "_MMR_RESET_BUSY", False):
+            return self._err("reset pending, retry in a moment")
+        st = stage()
+        if st is None or not st.GetPrimAtPath(DRIVE_GRAPH).IsValid():
+            return self._err("stage not loaded")
+        if not (math.isfinite(f) and math.isfinite(t)) or (f == 0 and t == 0):
+            return self._err("give a forward distance (m) and/or a turn (deg)")
+        if abs(f) > DRIVE_MAX_M or abs(t) > DRIVE_MAX_TURN_DEG:
+            return self._err(f"limit per command: {DRIVE_MAX_M:g} m and {DRIVE_MAX_TURN_DEG:g} deg")
+        did = int(getattr(builtins, "_MMR_DRIVE_ID", 0)) + 1
+        out = {"drive_id": did, "requested": {"forward_m": f, "turn_deg": t}}
+        builtins._MMR_DRIVE_ID, builtins._MMR_DRIVE_OUT = did, out
+        builtins._MMR_DRIVE_TASK = asyncio.ensure_future(drive_main(f, t, out))
+        return {"ok": True, "drive_id": did}
+
+    def drive_result(self):
+        t = getattr(builtins, "_MMR_DRIVE_TASK", None)
+        if t is None:
+            return {"ok": True, "status": "never_run"}
+        out = {"ok": True, **builtins._MMR_DRIVE_OUT}
+        if not t.done():
+            return {**out, "status": "running", "amr": amr_offset()}
+        ok = not t.cancelled() and bool(t.result())
+        out.setdefault("reason", "CANCELLED")
+        return {**out, "status": "done", "success": ok}
 
     def stop(self):
         """Cancel a running task and pause the simulation (arm stays where it is)."""
