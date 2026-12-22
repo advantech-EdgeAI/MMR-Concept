@@ -124,51 +124,6 @@ authentication. Keep it on `127.0.0.1`; never expose the port to a network.
 The fixed client restricts what *this skill* sends; it does not make the server
 safe.
 
-## Lessons learned (Isaac Sim 5.1 -> 6.2)
-
-- **Link inertia in the wrong unit.** The SO-101 asset authors
-  `physics:diagonalInertia` in kg·m², but the stage uses `metersPerUnit = 0.01`,
-  so PhysX reads kg·cm²: every link inertia is 10⁴ too small. Isaac Sim 5.1
-  tolerated it. In 6.2 the arm diverged when the base joint turned past about
-  -40 deg, even without the bottle (joint angles grew to 1e15 deg). The task
-  scales the authored inertia by 10⁴ in the session layer. With that fix the
-  bare arm turns to -105 deg with at most 0.11 deg of tracking lag.
-- **Except the jaw.** Scaling the jaw too made it squeeze the 1 g bottle out of
-  the grasp (6/10 success). Leaving the jaw unscaled gave 7/8.
-- In the GUI each `next_update` runs two 60 Hz physics steps, while headless runs
-  one. The task advances its motion commands by elapsed physics steps; sending
-  one command per frame made the GUI arm move at half speed.
-- **Every Play leaked render products.** The AMR's camera and lidar ROS graphs
-  create new ones on each Play and Stop does not remove them (132 after about
-  12 plays), and the frame rate dropped. The task deactivates these graphs in the
-  session layer, so **those ROS topics do not publish** while it is in use. Only
-  restarting Isaac Sim clears render products that already leaked.
-- **The AMR's action graph computed wheel speeds but no wheel turned.** Its
-  `ArticulationController` targets `chassis_link`, while the articulation root is the
-  prim above it. Isaac Sim 6.2 rejects that on every tick. The task sets `robotPath`.
-- A parked AMR falls asleep in PhysX and a new wheel target does not wake it; the task
-  calls `wake_up`.
-- The AMR's casters have strong velocity drives (a brake) and friction 1.0. In drive mode
-  the task lowers both in the session layer; otherwise turning in place is very slow.
-- A pose authored in the session layer hides the poses PhysX writes to the root layer: the
-  KLT box looked left behind while its physics body moved with the AMR.
-- Decorative plants and spare bottles in the room are deactivated the same way
-  (`DEACTIVATE_PRIMS`); floor, walls, tables and chairs stay.
-- `timeline.stop()` restores pre-play transforms on the next update. Stop,
-  wait a few frames, then write new poses.
-
-## Layout
-
-```
-isaac/so101_pick_task.py          task + mmr_api + Script Editor UI (runs inside Isaac Sim)
-scene/Sunny_2F/amr_arm_demo.usd   the stage, with the cuRobo config and the arm URDF
-scene/AMR50/, scene/assets/       the AMR and yogurt models the stage refers to
-skills/yogurt-pick/SKILL.md       the pick skill
-skills/amr-drive/SKILL.md         the drive skill (uses the same client)
-skills/yogurt-pick/scripts/mmr.py fixed client (Python stdlib only)
-docs/amrarm.png                   the picture above
-```
-
 ## Assets
 
 `scene/` is about 243 MB. `scene/assets/yougurt_shaded.usdz` alone is 108 MB, over
