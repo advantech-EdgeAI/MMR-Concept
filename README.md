@@ -74,10 +74,11 @@ simulator (for planning and for judging success); there is no perception.
 
 - NVIDIA Isaac Sim 6.2.0 (tested on rc.14), with the extension
   `isaacsim.code_editor.python_server` enabled.
-- [cuRobo](https://github.com/NVlabs/curobo) built for Isaac Sim's Python
-  (3.12). cuRobo has its own license (NVIDIA, non-commercial); it is not
-  included. Point `MMR_EXTRA_SYSPATH` at its `src` directory (plus a directory
-  holding `yourdfpy` and `lxml` if Isaac Sim's Python lacks them).
+- [cuRobo](https://github.com/NVlabs/curobo), installed for Isaac Sim's own
+  Python (3.12) by following cuRobo's instructions; tested with commit
+  `ebb7170` (v0.7.7). This must work before you start:
+  `/path/to/isaac-sim-6.2.0/python.sh -c "import curobo"`.
+  cuRobo has its own license (NVIDIA, non-commercial) and is not included.
 - Internet access the first time the scene opens: the KLT box and the AMR's
   sensor models are loaded from NVIDIA's public Isaac 5.1 asset server.
 - Hermes Agent, or any agent that can run shell commands and read a
@@ -87,35 +88,18 @@ simulator (for planning and for judging success); there is no perception.
 
 ```bash
 # 1. start Isaac Sim with the code server
-./isaac-sim.sh --enable isaacsim.code_editor.python_server
+/path/to/isaac-sim-6.2.0/isaac-sim.sh --enable isaacsim.code_editor.python_server
 
-# 2. tell the task where cuRobo lives
-export MMR_EXTRA_SYSPATH=/path/to/curobo/src
-
-# 3. load the task into Isaac Sim and try it by hand
+# 2. in a second terminal, in this repo: load the task into Isaac Sim and try it by hand
 python3 skills/yogurt-pick/scripts/mmr.py load
 python3 skills/yogurt-pick/scripts/mmr.py reset --dx -1 --dy -1
 python3 skills/yogurt-pick/scripts/mmr.py pick --wait
 python3 skills/yogurt-pick/scripts/mmr.py drive --forward -0.5
 python3 skills/yogurt-pick/scripts/mmr.py goto table
 
-# 4. give the skill to Hermes Agent
-cp -r skills/yogurt-pick skills/amr-drive ~/.hermes/skills/   # amr-drive uses yogurt-pick's client
-export MMR_SCRIPT=$PWD/isaac/so101_pick_task.py   # the copied client cannot find it by itself
+# 3. give the skills to Hermes Agent: link them (do not copy), so they find this repo by themselves
+ln -s "$PWD"/skills/yogurt-pick "$PWD"/skills/amr-drive ~/.hermes/skills/
 ```
-
-Except for the client-side ones, the environment variables are read by Isaac
-Sim's process, so set them before launching it (step 1).
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `MMR_SCENE_DIR` | `scene/Sunny_2F` in this repo (needed only if you run the script from the Script Editor) | directory with the stage and cuRobo config |
-| `MMR_STAGE_FILE` | `amr_arm_demo.usd` | stage file in that directory |
-| `MMR_CUROBO_CFG` | `so101_workshop_curobo.yml` | cuRobo robot config |
-| `MMR_EXTRA_SYSPATH` | (author's path) | extra Python paths, `:`-separated |
-| `MMR_LOG_DIR` | `/workspaces/tmp` | run log and turn trace |
-| `MMR_SCRIPT` | `isaac/so101_pick_task.py` in this repo | task script that `load` sends (client side) |
-| `MMR_HOST` / `MMR_PORT` | `127.0.0.1` / `8226` | code server address (client side) |
 
 ## Security
 

@@ -30,7 +30,7 @@ import time
 
 HOST = os.environ.get("MMR_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MMR_PORT", "8226"))
-DEFAULT_SCRIPT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "isaac", "so101_pick_task.py"))
+DEFAULT_SCRIPT = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "isaac", "so101_pick_task.py"))
 
 
 class KitError(RuntimeError):
@@ -108,6 +108,7 @@ def main(argv=None):
     sub.add_parser("status")
     p = sub.add_parser("load")
     p.add_argument("--script", default=os.environ.get("MMR_SCRIPT", DEFAULT_SCRIPT))
+    p.add_argument("--timeout", type=float, default=1800.0)
     p = sub.add_parser("reset")
     p.add_argument("--dx", type=float, default=0.0, help="cm, SO-101 base frame")
     p.add_argument("--dy", type=float, default=0.0, help="cm, SO-101 base frame")
@@ -138,13 +139,19 @@ def main(argv=None):
             path = os.path.abspath(a.script)
             if not os.path.isfile(path):
                 raise KitError(f"script not found: {path}")
-            # opening the stage inside the script can block the server ~30 s
-            kit_exec(f"_MMR_SCRIPT_PATH = {path!r}\nexec(open({path!r}).read(), globals())\n", timeout=180.0)
-            r = wait_until(lambda: (lambda s: s if s.get("stage_loaded") else None)(api("state()")), 300, 3)
-            r = r or {"ok": False, "error": "script loaded but stage not ready after 300 s"}
+            # The server is silent while the stage opens: ~30 s, but many minutes the first time on a
+            # machine, when Isaac Sim fills its shader and collision-mesh caches. Busy means "keep waiting".
+            print("loading; the first time on a machine this can take many minutes", file=sys.stderr)
+            try:
+                kit_exec(f"_MMR_SCRIPT_PATH = {path!r}\nexec(open({path!r}).read(), globals())\n", timeout=180.0)
+            except KitBusy:
+                pass            # still running in Isaac Sim; state() answers once it is done
+            r = wait_until(lambda: (lambda s: s if s.get("stage_loaded") else None)(api("state()")), a.timeout, 3)
+            r = r or {"ok": False, "error": f"stage not ready after {a.timeout:.0f} s",
+                      "hint": "if Isaac Sim is still busy (high CPU), wait and run `mmr.py load` again"}
             if r.get("ok"):
                 # also when the stage was already open; a missing viewport is not a load failure
-                cam = api("show_demo_camera()")
+                cam = wait_until(lambda: api("show_demo_camera()"), a.timeout, 3) or {"error": "Isaac Sim stayed busy"}
                 r["camera"] = cam.get("camera")
                 if not cam.get("ok"):
                     r["camera_warning"] = cam.get("error")

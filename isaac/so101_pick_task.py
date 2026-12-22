@@ -28,12 +28,10 @@ Log: also written to LOG_PATH.
 """
 import asyncio, builtins, math, os, time
 import sys
-# Isaac Sim 6.2 (Python 3.12 / torch 2.11) has no cuRobo: use the copy rebuilt for it.
-# Isaac Sim 5.1 (Python 3.11) keeps using its own cuRobo install.
-# Extra import paths (e.g. a cuRobo build for Isaac Sim's Python), os.pathsep-separated.
-# Example: MMR_EXTRA_SYSPATH=/opt/curobo/src
-_DEFAULT_EXTRA = "/workspaces/curobo_isaac62/vendor312:/workspaces/curobo_isaac62/src" if sys.version_info >= (3, 12) else ""
-for _p in reversed([p for p in os.environ.get("MMR_EXTRA_SYSPATH", _DEFAULT_EXTRA).split(os.pathsep) if p]):
+# cuRobo is a requirement: install it for Isaac Sim's Python (README, Requirements).
+# If it is not on that Python's path, name its folder(s) in MMR_EXTRA_SYSPATH (os.pathsep-separated).
+_EXTRA = os.environ.get("MMR_EXTRA_SYSPATH") or "/workspaces/curobo_isaac62/vendor312:/workspaces/curobo_isaac62/src"  # author's machine
+for _p in reversed([p for p in _EXTRA.split(os.pathsep) if os.path.isdir(p)]):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 import numpy as np
@@ -42,12 +40,21 @@ import omni.usd, omni.kit.app, omni.timeline
 from pxr import Usd, UsdGeom, UsdShade, UsdUtils, Gf, UsdPhysics, PhysxSchema, PhysicsSchemaTools
 from omni.physx import get_physx_interface, get_physx_simulation_interface, get_physx_scene_query_interface
 from isaacsim.core.prims import Articulation, RigidPrim
-from curobo.types.base import TensorDeviceType
-from curobo.types.robot import JointState
-from curobo.types.math import Pose
-from curobo.geom.types import WorldConfig, Cuboid
-from curobo.util_file import load_yaml
-from curobo.wrap.reacher.motion_gen import MotionGen, MotionGenConfig, MotionGenPlanConfig
+# cuRobo 0.7.7 calls wp.torch.device_from_torch; the warp in Isaac Sim 6.2 has it only as wp.device_from_torch
+import types
+import warp as _wp
+if not hasattr(_wp, "torch"):
+    _wp.torch = types.SimpleNamespace(device_from_torch=_wp.device_from_torch)
+try:
+    from curobo.types.base import TensorDeviceType
+    from curobo.types.robot import JointState
+    from curobo.types.math import Pose
+    from curobo.geom.types import WorldConfig, Cuboid
+    from curobo.util_file import load_yaml
+    from curobo.wrap.reacher.motion_gen import MotionGen, MotionGenConfig, MotionGenPlanConfig
+except ImportError as _e:
+    raise ImportError(f"cannot import cuRobo ({_e}). Install it for Isaac Sim's Python "
+                      "(README, Requirements), then restart Isaac Sim.") from _e
 
 # ============================== CONFIG ======================================
 # mmr.py load passes its own path in; the Script Editor gives none, so set MMR_SCENE_DIR if the repo is elsewhere
@@ -56,7 +63,7 @@ _SCENE_DIR = os.environ.get("MMR_SCENE_DIR", os.path.join(os.path.dirname(_HERE)
 STAGE_PATH = os.path.join(_SCENE_DIR, os.environ.get("MMR_STAGE_FILE", "amr_arm_demo.usd"))  # opened if not already current
 DEMO_CAMERA = "/root/cam3"          # `mmr.py load` switches the viewport to this camera
 CFG_PATH   = os.path.join(_SCENE_DIR, os.environ.get("MMR_CUROBO_CFG", "so101_workshop_curobo.yml"))
-_LOG_DIR   = os.environ.get("MMR_LOG_DIR", "/workspaces/tmp")
+_LOG_DIR   = os.environ.get("MMR_LOG_DIR", os.path.join(os.path.dirname(_HERE), "logs"))
 os.makedirs(_LOG_DIR, exist_ok=True)
 LOG_PATH   = os.path.join(_LOG_DIR, "so101_script_editor.log")
 TURN_TRACE_PATH = os.path.join(_LOG_DIR, "so101_turn_trace.csv")   # per-command Rotation/contacts/bottle trace of the last turn
