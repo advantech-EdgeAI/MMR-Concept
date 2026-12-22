@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.log
+*.csv
+# NVIDIA proprietary material files: must not be redistributed
+scene/Sunny_2F/mdls/*.mdl

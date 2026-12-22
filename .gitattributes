@@ -1,0 +1,6 @@
+scene/**/*.usd filter=lfs diff=lfs merge=lfs -text
+scene/**/*.usdz filter=lfs diff=lfs merge=lfs -text
+scene/**/*.png filter=lfs diff=lfs merge=lfs -text
+scene/**/*.jpg filter=lfs diff=lfs merge=lfs -text
+scene/**/*.jpeg filter=lfs diff=lfs merge=lfs -text
+scene/**/*.dds filter=lfs diff=lfs merge=lfs -text

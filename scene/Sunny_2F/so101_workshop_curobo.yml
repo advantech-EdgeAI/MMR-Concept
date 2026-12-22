@@ -1,0 +1,81 @@
+# cuRobo robot config for the SO-101 arm as built in SO-ARM101-USD.usd / so101_workshop.urdf
+# (the "SO101_imported" arm). Adapted from so101_curobo.yml for the new link/joint names.
+#
+# The old config's ee was gripper_frame_link (a fixed TCP frame ~9.8 cm past the gripper).
+# This URDF has no such frame, so ee_link = "gripper" and task_fullclose_new.py folds the
+# fixed gripper->TCP offset (TCP_POS_IN_GRIP_M / TCP_QUAT_IN_GRIP) into every cuRobo
+# FK read and pose target, so the tuned grasp calibration keeps operating in the TCP frame.
+#
+# Link/joint name map (old -> new):
+#   base_link->base  shoulder_link->shoulder  upper_arm_link->upper_arm
+#   lower_arm_link->lower_arm  wrist_link->wrist  gripper_link->gripper
+#   moving_jaw_so101_v1_link->jaw
+#   shoulder_pan->Rotation shoulder_lift->Pitch elbow_flex->Elbow
+#   wrist_flex->Wrist_Pitch wrist_roll->Wrist_Roll gripper->Jaw
+robot_cfg:
+  kinematics:
+    urdf_path: "so101_workshop/so101_workshop.urdf"
+    base_link: "base"
+    ee_link: "gripper"
+
+    collision_link_names:
+      - shoulder
+      - upper_arm
+      - lower_arm
+      - wrist
+      - gripper
+      - jaw
+
+    collision_spheres:
+      shoulder:
+        - center: [0.0, 0.0, 0.0]
+          radius: 0.02
+      upper_arm:
+        - center: [0.0, 0.0, 0.0]
+          radius: 0.02
+        - center: [0.0, -0.05, 0.0]
+          radius: 0.02
+      lower_arm:
+        - center: [0.0, 0.0, 0.0]
+          radius: 0.02
+        - center: [0.0, -0.05, 0.0]
+          radius: 0.018
+      wrist:
+        - center: [0.0, 0.0, 0.0]
+          radius: 0.016
+      gripper:
+        - center: [0.0, 0.0, 0.0]
+          radius: 0.002
+      jaw:
+        - center: [0.0, 0.0, 0.0]
+          radius: 0.002
+
+    self_collision_ignore:
+      shoulder: [upper_arm]
+      upper_arm: [shoulder, lower_arm]
+      lower_arm: [upper_arm, wrist]
+      wrist: [lower_arm, gripper]
+      gripper: [wrist, jaw]
+      jaw: [gripper]
+
+    self_collision_buffer:
+      shoulder: 0.0
+      upper_arm: 0.0
+      lower_arm: 0.0
+      wrist: 0.0
+      gripper: 0.0
+      jaw: 0.0
+
+    cspace:
+      joint_names:
+        - Rotation
+        - Pitch
+        - Elbow
+        - Wrist_Pitch
+        - Wrist_Roll
+        - Jaw
+      retract_config:   [0.0, 0.5, -1.0, 0.0, -1.5708, 0.5]
+      null_space_weight: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+      cspace_distance_weight: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+      max_jerk: [500.0, 500.0, 500.0, 500.0, 500.0, 500.0]
+      max_acceleration: [15.0, 15.0, 15.0, 15.0, 15.0, 15.0]
