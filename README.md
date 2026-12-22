@@ -1,4 +1,4 @@
-# MMR yogurt pick: an agent-driven mobile manipulator demo in Isaac Sim
+# MMR-Concept: an agent-driven mobile manipulator demo in Isaac Sim
 
 ![The AMR with the yellow SO-101 arm and the purple KLT box, and the yogurt bottle in front of it, in Isaac Sim](docs/amrarm.png)
 
@@ -178,8 +178,8 @@ is included without its meshes, which cuRobo does not load here.
 
 ## License
 
-Apache-2.0 (see `LICENSE`) for the code and for the AMR, room and yogurt models.
-The SO-101 arm comes from the open hardware project
-[TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100). cuRobo,
-Isaac Sim and the assets loaded from NVIDIA's server are not included and have
-their own licenses.
+MIT (see `LICENSE`) for the code and for the AMR, room and yogurt models.
+The SO-101 arm model comes from the open hardware project
+[TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100) and stays under
+Apache-2.0 (see `LICENSES/SO-ARM100-Apache-2.0.txt`). cuRobo, Isaac Sim and the assets
+loaded from NVIDIA's server are not included and have their own licenses.

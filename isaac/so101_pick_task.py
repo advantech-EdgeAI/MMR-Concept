@@ -51,7 +51,7 @@ from curobo.wrap.reacher.motion_gen import MotionGen, MotionGenConfig, MotionGen
 
 # ============================== CONFIG ======================================
 # mmr.py load passes its own path in; the Script Editor gives none, so set MMR_SCENE_DIR if the repo is elsewhere
-_HERE = os.path.dirname(globals().get("_MMR_SCRIPT_PATH", "/workspaces/mmr_yogurt_demo/isaac/so101_pick_task.py"))
+_HERE = os.path.dirname(globals().get("_MMR_SCRIPT_PATH", "/workspaces/MMR-Concept/isaac/so101_pick_task.py"))
 _SCENE_DIR = os.environ.get("MMR_SCENE_DIR", os.path.join(os.path.dirname(_HERE), "scene", "Sunny_2F"))
 STAGE_PATH = os.path.join(_SCENE_DIR, os.environ.get("MMR_STAGE_FILE", "amr_arm_demo.usd"))  # opened if not already current
 DEMO_CAMERA = "/root/cam3"          # `mmr.py load` switches the viewport to this camera

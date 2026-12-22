@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mmr.py - fixed command-line client for the MMR yogurt pick demo.
+"""mmr.py - fixed command-line client for the MMR-Concept demo.
 
 Talks to Isaac Sim's code server (extension isaacsim.code_editor.python_server)
 and only ever sends a fixed set of calls into the `mmr_api` object that
