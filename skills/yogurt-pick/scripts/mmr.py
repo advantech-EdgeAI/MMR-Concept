@@ -12,6 +12,9 @@ JSON object on stdout and exits 0 on success, 1 on error.
   mmr.py pick [--wait] [--timeout S]   start the pick-and-place task
   mmr.py result                        result of the current / last run
   mmr.py drive [--forward M] [--turn DEG]   drive the AMR: turn (+ = left), then straight (+ = forward)
+  mmr.py places [--kind KIND]          places `goto` accepts, nearest first (chairs: --kind chair)
+  mmr.py goto PLACE                    drive to a place id, a kind (nearest one) or `start`
+  mmr.py wait                          wait for the running drive / goto, then print its result
   mmr.py stop                          cancel the running task, pause the sim
   mmr.py home                          reset the scene (arm back to HOME, AMR back to its start)
 
@@ -116,6 +119,13 @@ def main(argv=None):
     p.add_argument("--forward", type=float, default=0.0, help="m, negative = backward")
     p.add_argument("--turn", type=float, default=0.0, help="deg, positive = left, done before the straight part")
     p.add_argument("--timeout", type=float, default=120.0)
+    p = sub.add_parser("places")
+    p.add_argument("--kind", default=None)
+    p = sub.add_parser("goto")
+    p.add_argument("place", nargs="+", help="e.g. table, table_3, chair, bar, door, window, start")
+    p.add_argument("--timeout", type=float, default=100.0)
+    p = sub.add_parser("wait")
+    p.add_argument("--timeout", type=float, default=100.0)
     sub.add_parser("result")
     sub.add_parser("stop")
     sub.add_parser("home")
@@ -156,13 +166,18 @@ def main(argv=None):
                                                  "(GUI button?)", "run_id": rid}
                 r = res or {"ok": False, "error": f"timeout after {a.timeout:.0f} s", "run_id": rid,
                             "hint": "check `mmr.py result`, or `mmr.py stop`"}
-        elif a.cmd == "drive":
-            r = api(f"start_drive({a.forward!r}, {a.turn!r})")
+        elif a.cmd == "places":
+            r = api(f"places({a.kind!r})")
+        elif a.cmd in ("drive", "goto", "wait"):
+            r = {"ok": True}
+            if a.cmd == "drive":
+                r = api(f"start_drive({a.forward!r}, {a.turn!r})")
+            elif a.cmd == "goto":
+                r = api(f"start_goto({' '.join(a.place)!r})")
             if r.get("ok"):
-                did = r["drive_id"]
-                r = wait_until(lambda: (lambda x: x if x.get("status") == "done" else None)(api("drive_result()")),
-                               a.timeout, 1.0)
-                r = r or {"ok": False, "error": f"timeout after {a.timeout:.0f} s: run `mmr.py stop`", "drive_id": did}
+                r = (wait_until(lambda: (lambda x: x if x.get("status") != "running" else None)(api("drive_result()")),
+                                a.timeout, 1.0)
+                     or {**api("drive_result()"), "hint": "still driving: run `mmr.py wait`, or `mmr.py stop`"})
         elif a.cmd == "result":
             r = api("result()")
         elif a.cmd == "stop":

@@ -1,11 +1,14 @@
 # MMR yogurt pick: an agent-driven mobile manipulator demo in Isaac Sim
 
+![The AMR with the yellow SO-101 arm and the purple KLT box, and the yogurt bottle in front of it, in Isaac Sim](docs/amrarm.png)
+
 A conceptual example of controlling a mobile manipulator robot (MMR: an AMR
 base carrying an SO-101 arm) in NVIDIA Isaac Sim from an LLM agent. The agent
 ([Hermes Agent](https://github.com/NousResearch/hermes-agent)) gets two skills:
 
 - `yogurt-pick`: pick the yogurt bottle up and drop it into the KLT box on the robot.
-- `amr-drive`: drive the robot base (forward, backward, turn in place).
+- `amr-drive`: drive the robot base to a place ("go to the nearest table"), or forward,
+  backward, turn in place.
 
 ```
 Hermes Agent --(runs a terminal command)--> skills/yogurt-pick/scripts/mmr.py <cmd>
@@ -18,7 +21,7 @@ Hermes Agent --(runs a terminal command)--> skills/yogurt-pick/scripts/mmr.py <c
 
 The agent never writes code for the simulator. It runs a fixed client whose
 commands map to a small JSON API (`state`, `reset_yogurt`, `start_pick`,
-`result`, `start_drive`, `drive_result`, `stop`, `reset_scene`). The procedure and the failure handling live in
+`result`, `places`, `start_goto`, `start_drive`, `drive_result`, `stop`, `reset_scene`). The procedure and the failure handling live in
 the skill files (`skills/*/SKILL.md`), and the motion itself lives in
 tested code.
 
@@ -45,6 +48,13 @@ for people instead of agents.
 A small loop closes on distance and heading. Before moving, the planned path is checked
 against the scene's colliders, and the drive is refused if it is blocked. Feedback and
 obstacle check use simulator truth (no odometry, no lidar).
+
+`mmr.py goto table` (or `chair`, `bar`, `door`, `window`, `start`, or an id from
+`mmr.py places`) plans the route itself: PhysX overlap queries give a 5 cm occupancy grid of
+the room, Dijkstra finds a path for a 0.5 m radius disc around the robot, and the robot drives
+the corners of that path and turns to face the target. It never goes under a table and needs
+gaps of about 1.1 m. The agent only names the place. The map comes from the simulator's
+geometry, not from lidar.
 
 The first drive disconnects those two inputs from the graph's ROS 2 twist subscriber (in
 the session layer), so **the AMR no longer follows the ROS twist topic** until the stage is
@@ -87,6 +97,7 @@ python3 skills/yogurt-pick/scripts/mmr.py load
 python3 skills/yogurt-pick/scripts/mmr.py reset --dx -1 --dy -1
 python3 skills/yogurt-pick/scripts/mmr.py pick --wait
 python3 skills/yogurt-pick/scripts/mmr.py drive --forward -0.5
+python3 skills/yogurt-pick/scripts/mmr.py goto table
 
 # 4. give the skill to Hermes Agent
 cp -r skills/yogurt-pick skills/amr-drive ~/.hermes/skills/   # amr-drive uses yogurt-pick's client
@@ -155,6 +166,7 @@ scene/AMR50/, scene/assets/       the AMR and yogurt models the stage refers to
 skills/yogurt-pick/SKILL.md       the pick skill
 skills/amr-drive/SKILL.md         the drive skill (uses the same client)
 skills/yogurt-pick/scripts/mmr.py fixed client (Python stdlib only)
+docs/amrarm.png                   the picture above
 ```
 
 ## Assets
