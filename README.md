@@ -25,7 +25,9 @@ commands map to a small JSON API (`state`, `reset_yogurt`, `start_pick`,
 the skill files (`skills/*/SKILL.md`), and the motion itself lives in
 tested code.
 
-## Picking up the yogurt
+## Manipulating the MMR
+
+### Picking up the yogurt
 
 Ask in plain words. The agent checks that the robot is ready, runs the pick, and
 tells you how it went.
@@ -48,7 +50,7 @@ buttons to run the pick, stop it, or reset the bottle, and a status line.
 
 The bottle's position comes from the simulator; there is no camera perception.
 
-## Driving the robot
+### Driving the MMR
 
 Name a place, or say how far to move. The agent passes the place on; the program behind
 the skill plans the route around the furniture.
