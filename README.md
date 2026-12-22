@@ -25,50 +25,48 @@ commands map to a small JSON API (`state`, `reset_yogurt`, `start_pick`,
 the skill files (`skills/*/SKILL.md`), and the motion itself lives in
 tested code.
 
-## What the task does
+## Picking up the yogurt
 
-1. Places the yogurt at an offset you choose, within X [-2, 0] cm and
-   Y [-2, 0] cm of its original spot (SO-101 base frame).
-2. Approaches the bottle top-down with cuRobo and closes the jaw.
-3. Checks the grasp: the jaw must be blocked by the bottle with both jaws in
-   contact, otherwise the result is `GRASP_FAIL`.
-4. Lifts, turns the base joint to -105 deg (guarded against stalls and
-   contact with the robot body), centres the bottle over the KLT's short side,
-   and releases it.
-5. Returns to HOME along a collision-free plan.
+Ask in plain words. The agent checks that the robot is ready, runs the pick, and
+tells you how it went.
 
-The Script Editor window "SO-101 Pick Task" offers the same run with sliders,
-for people instead of agents.
+| You say | The agent |
+|---|---|
+| "Pick up the yogurt" | picks the bottle up, drops it into the KLT box on the robot, and reports success or the reason it failed |
+| "Set the yogurt offset to X -1, Y -1 cm and pick it up" | places the bottle there first; X and Y can each go from -2 to 0 cm, and it tells you if you ask for more |
+| "What is the robot doing?" | reports the robot's state and whether a task is running |
+| "Stop" | cancels the task and pauses the simulation where it is |
+| "Reset" | puts the bottle, and the robot base if it has moved, back at the start |
 
-## How the AMR drives
+A pick takes one to two minutes. If the gripper misses the bottle, the agent resets it
+and tries once more, then reports the failure instead of trying again. The pick works
+only from the robot's start position.
 
-`mmr.py drive` writes `linearVelocity` / `angularVelocity` of the
-`DifferentialController` node in the AMR's own action graph
-(`/root/AMR50_v3_Advantech/differential_drive`), which commands the two drive wheels.
-A small loop closes on distance and heading. Before moving, the planned path is checked
-against the scene's colliders, and the drive is refused if it is blocked. Feedback and
-obstacle check use simulator truth (no odometry, no lidar).
+Loading the task also opens a small window in Isaac Sim, "SO-101 Pick Task", so you can
+run the same pick without the agent. It has X and Y sliders for the bottle's position,
+buttons to run the pick, stop it, or reset the bottle, and a status line.
 
-`mmr.py goto table` (or `chair`, `bar`, `door`, `window`, `start`, or an id from
-`mmr.py places`) plans the route itself: PhysX overlap queries give a 5 cm occupancy grid of
-the room, Dijkstra finds a path for a 0.5 m radius disc around the robot, and the robot drives
-the corners of that path and turns to face the target. It never goes under a table and needs
-gaps of about 1.1 m. The agent only names the place. The map comes from the simulator's
-geometry, not from lidar.
+The bottle's position comes from the simulator; there is no camera perception.
 
-The first drive disconnects those two inputs from the graph's ROS 2 twist subscriber (in
-the session layer), so **the AMR no longer follows the ROS twist topic** until the stage is
-reopened.
+## Driving the robot
 
-## Results (measured)
+Name a place, or say how far to move. The agent passes the place on; the program behind
+the skill plans the route around the furniture.
 
-Isaac Sim 6.2.0, GUI, n = 4 runs, one each at offsets (0,0), (-1,-1), (-1,-2)
-and (-2,-2) cm. No sensor noise. The task reads the true bottle pose from the
-simulator (for planning and for judging success); there is no perception.
+| You say | The agent |
+|---|---|
+| "Go to the nearest table" | drives there, stops facing the table, and reports where it is |
+| "Go to another table" | looks up the places it knows and picks a different one |
+| "Go to the door" / "the window" / "the bar" / "a chair" | drives to the nearest one it can reach |
+| "Move back half a meter", "Turn left 90 degrees" | makes that move and reports the distance or angle it measured |
+| "Go back to the start" | drives back, so the robot can pick again |
 
-- 4 / 4 success. One run per offset, so this is a smoke test, not a success rate.
-- 72.0-73.6 s per run, including about 16 s before the arm starts moving.
-  The first run after starting Isaac Sim adds about 12 s of cuRobo warm-up.
+If something is in the way, or there is no route wide enough, the agent says so and
+the robot does not force its way through. After a pick, the robot can drive with the
+bottle in its box.
+
+The map and the robot's position come from the simulator, not from lidar or odometry.
+After the first drive the AMR ignores the ROS twist topic until the scene is reopened.
 
 ## Requirements
 
