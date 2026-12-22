@@ -1,6 +1,6 @@
 ---
 name: yogurt-pick
-description: Pick the yogurt bottle with the SO-101 arm on the simulated mobile manipulator (MMR) in Isaac Sim and drop it into the KLT box on the robot. Use when the user asks the robot to pick up, fetch, or put away the yogurt, to reset or move the yogurt, or asks for the robot's state.
+description: Control the MMR yogurt robot (status, reset, pick, stop). Use when the user asks for the robot's state, asks it to pick up, fetch or put away the yogurt, or to reset or move the yogurt. The SO-101 arm on the mobile manipulator in Isaac Sim drops the bottle into the KLT box.
 version: 0.1.0
 metadata:
   hermes:
@@ -15,14 +15,17 @@ write Python for Isaac Sim yourself: every action goes through the fixed client
 command worked (`"ok": true`) or 1 when it did not.
 
 ```
-python3 scripts/mmr.py status
-python3 scripts/mmr.py load
-python3 scripts/mmr.py reset --dx <cm> --dy <cm>
-python3 scripts/mmr.py pick --wait
-python3 scripts/mmr.py result
-python3 scripts/mmr.py stop
-python3 scripts/mmr.py home
+python3 ${HERMES_SKILL_DIR}/scripts/mmr.py status
+python3 ${HERMES_SKILL_DIR}/scripts/mmr.py load
+python3 ${HERMES_SKILL_DIR}/scripts/mmr.py reset --dx <cm> --dy <cm>
+python3 ${HERMES_SKILL_DIR}/scripts/mmr.py pick --wait
+python3 ${HERMES_SKILL_DIR}/scripts/mmr.py result
+python3 ${HERMES_SKILL_DIR}/scripts/mmr.py stop
+python3 ${HERMES_SKILL_DIR}/scripts/mmr.py home
 ```
+
+Hermes fills in `${HERMES_SKILL_DIR}`. If you see it literally, use the directory
+that contains this file.
 
 ## Preconditions
 
