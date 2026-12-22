@@ -29,31 +29,58 @@ tested code.
 
 ### Picking up the yogurt
 
-Ask in plain words. The agent checks that the robot is ready, runs the pick, and
-tells you how it went.
+The arm picks the yogurt bottle up, drops it into the KLT box on the robot, and returns
+to its home pose. A pick takes one to two minutes and works only from the robot's start
+position.
+
+Load the task from the Hermes chat (start it with `hermes chat`):
+
+```
+/yogurt-pick load the task
+```
+
+This opens the scene and a small window in Isaac Sim, "SO-101 Pick Task":
+
+- **X and Y sliders** set where the bottle stands, from -2 to 0 cm from its original spot.
+- **Read from viewport** takes the position from the scene, after you drag the bottle there
+  while the simulation is stopped.
+- **Reset to original** puts the bottle back.
+- **Run pick task** and **Stop** start and cancel the pick.
+- A status line shows what the task is doing.
+
+You can also do the same in natural language, by asking the agent. Start with the skill's
+command, for example:
+
+```
+/yogurt-pick pick up the yogurt
+```
+
+After that, plain sentences are enough:
 
 | You say | The agent |
 |---|---|
-| "Pick up the yogurt" | picks the bottle up, drops it into the KLT box on the robot, and reports success or the reason it failed |
-| "Set the yogurt offset to X -1, Y -1 cm and pick it up" | places the bottle there first; X and Y can each go from -2 to 0 cm, and it tells you if you ask for more |
+| "Pick up the yogurt" | checks that the robot is ready, runs the pick, and reports success or the reason it failed |
+| "Set the yogurt offset to X -1, Y -1 cm and pick it up" | places the bottle there first, and tells you if you ask for more than the allowed range |
 | "What is the robot doing?" | reports the robot's state and whether a task is running |
 | "Stop" | cancels the task and pauses the simulation where it is |
 | "Reset" | puts the bottle, and the robot base if it has moved, back at the start |
 
-A pick takes one to two minutes. If the gripper misses the bottle, the agent resets it
-and tries once more, then reports the failure instead of trying again. The pick works
-only from the robot's start position.
-
-Loading the task also opens a small window in Isaac Sim, "SO-101 Pick Task", so you can
-run the same pick without the agent. It has X and Y sliders for the bottle's position,
-buttons to run the pick, stop it, or reset the bottle, and a status line.
+If the gripper misses the bottle, the agent resets it and tries once more, then reports
+the failure instead of trying again.
 
 The bottle's position comes from the simulator; there is no camera perception.
 
 ### Driving the MMR
 
 Name a place, or say how far to move. The agent passes the place on; the program behind
-the skill plans the route around the furniture.
+the skill plans the route around the furniture. In the Hermes chat:
+
+```
+/amr-drive go to the nearest table
+```
+
+This also loads the task first if it is not loaded yet. After that, plain sentences are
+enough:
 
 | You say | The agent |
 |---|---|
