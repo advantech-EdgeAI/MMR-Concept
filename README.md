@@ -109,7 +109,7 @@ After the first drive the AMR ignores the ROS twist topic until the scene is reo
 - Internet access the first time the scene opens: the KLT box and the AMR's
   sensor models are loaded from NVIDIA's public Isaac 5.1 asset server.
 - Hermes Agent, or any agent that can run shell commands and read a
-  `SKILL.md`.
+  `SKILL.md`. The skills are tested with Qwen4-35B-A3B as the backend LLM.
 
 ## Quick start
 
