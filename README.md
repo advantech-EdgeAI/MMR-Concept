@@ -117,16 +117,15 @@ After the first drive the AMR ignores the ROS twist topic until the scene is reo
 # 1. start Isaac Sim with the code server
 /path/to/isaac-sim-6.2.0/isaac-sim.sh --enable isaacsim.code_editor.python_server
 
-# 2. in a second terminal, in this repo: load the task into Isaac Sim and try it by hand
-python3 skills/yogurt-pick/scripts/mmr.py load
-python3 skills/yogurt-pick/scripts/mmr.py reset --dx -1 --dy -1
-python3 skills/yogurt-pick/scripts/mmr.py pick --wait
-python3 skills/yogurt-pick/scripts/mmr.py drive --forward -0.5
-python3 skills/yogurt-pick/scripts/mmr.py goto table
-
-# 3. give the skills to Hermes Agent: link them (do not copy), so they find this repo by themselves
+# 2. in a second terminal, in this repo: give the skills to Hermes Agent. Link them (do not copy), so they find this repo by themselves
 ln -s "$PWD"/skills/yogurt-pick "$PWD"/skills/amr-drive ~/.hermes/skills/
+
+# 3. start the agent
+hermes chat
 ```
+
+Then load the task and control the robot from the chat, as described in
+[Manipulating the MMR](#manipulating-the-mmr) above.
 
 ## Security
 
