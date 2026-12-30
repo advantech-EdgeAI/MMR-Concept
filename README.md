@@ -21,7 +21,7 @@ Hermes Agent --(runs a terminal command)--> skills/yogurt-pick/scripts/mmr.py <c
 
 The agent never writes code for the simulator. It runs a fixed client whose
 commands map to a small JSON API (`state`, `reset_yogurt`, `start_pick`,
-`result`, `places`, `start_goto`, `start_drive`, `drive_result`, `stop`, `reset_scene`). The procedure and the failure handling live in
+`result`, `places`, `start_steps`, `start_goto`, `start_drive`, `drive_result`, `stop`, `reset_scene`). The procedure and the failure handling live in
 the skill files (`skills/*/SKILL.md`), and the motion itself lives in
 tested code.
 
@@ -88,6 +88,9 @@ enough:
 | "Go to another table" | looks up the places it knows and picks a different one |
 | "Go to the door" / "the window" / "the bar" / "a chair" | drives to the nearest one it can reach |
 | "Move back half a meter", "Turn left 90 degrees" | makes that move and reports the distance or angle it measured |
+| "Drive around the nearest table and come back" (繞最近的桌子一圈再回來) | drives a lap around the nearest table that has room all the way round, returns to where it was, and tells you if it had to skip a nearer table |
+| "Go to the door, then around a table, then back to the start" | runs the steps in order and stops at the first that fails |
+| "Go to coordinates (1.5, -2)" | drives to that point of the scene (meters), or says what is in the way and names the closest point it can reach |
 | "Go back to the start" | drives back, so the robot can pick again |
 
 If something is in the way, or there is no route wide enough, the agent says so and

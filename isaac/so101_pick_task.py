@@ -1286,20 +1286,26 @@ def _wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
+def _scene_xy(p, yaw):
+    return {"x_m": round(float(p[0]) / 100.0, 2), "y_m": round(float(p[1]) / 100.0, 2),
+            "heading_deg": round(math.degrees(_wrap(yaw)), 1)}
+
+
 def amr_offset():
-    """AMR displacement from its start pose, in the start frame."""
+    """AMR displacement from its start pose, in the start frame, and its scene coordinates."""
     p0, y0 = _amr_start()
     cur = None if omni.timeline.get_timeline_interface().is_stopped() else _amr_pose()
     if cur is None:
-        return {"forward_m": 0.0, "left_m": 0.0, "turn_deg": 0.0, "at_start": True}
+        return {"forward_m": 0.0, "left_m": 0.0, "turn_deg": 0.0, "at_start": True, **_scene_xy(p0, y0)}
     d, c, sn = (cur[0] - p0) / 100.0, math.cos(y0), math.sin(y0)
     f, l, a = d[0] * c + d[1] * sn, -d[0] * sn + d[1] * c, math.degrees(_wrap(cur[1] - y0))
     return {"forward_m": round(float(f), 3), "left_m": round(float(l), 3), "turn_deg": round(a, 1),
-            "at_start": bool(math.hypot(f, l) < 0.02 and abs(a) < 2.0)}
+            "at_start": bool(math.hypot(f, l) < 0.02 and abs(a) < 2.0), **_scene_xy(cur[0], cur[1])}
 
 
-def _drive_hits(pos, yaw):
-    """Obstacles touching the robot's outline if the chassis were at pos (cm), yaw (rad)."""
+def _drive_hits(pos, yaw, top=None):
+    """Obstacles touching the robot's outline if the chassis were at pos (cm), yaw (rad).
+    `top` (cm) raises the outline to that height, to count table tops as well."""
     import carb
     q = get_physx_scene_query_interface()
     found = set()
@@ -1317,6 +1323,7 @@ def _drive_hits(pos, yaw):
         return True
     c, s = math.cos(yaw), math.sin(yaw)
     for lo, hi in DRIVE_BOXES:
+        hi = hi if top is None else (hi[0], hi[1], top)
         m = [(a + b) / 2 for a, b in zip(lo, hi)]
         e = [(b - a) / 2 + (DRIVE_MARGIN_CM if i < 2 else 0.0) for i, (a, b) in enumerate(zip(lo, hi))]
         q.overlap_box(carb.Float3(*e), carb.Float3(float(pos[0] + c * m[0] - s * m[1]),
@@ -1334,18 +1341,18 @@ def _yogurt_in_box(yp):
     return lo[0] - 3 < x < hi[0] and 15 < y < hi[1] + 5
 
 
-def _path_blocked(pos, yaw, turn, dist):
+def _path_blocked(pos, yaw, turn, dist, top=None):
     """Walk the planned path (turn, then straight). None if free, else where it is blocked."""
     n = int(abs(turn) / math.radians(5)) + 1
     for i in range(1, n + 1):
-        h = _drive_hits(pos, yaw + turn * i / n)
+        h = _drive_hits(pos, yaw + turn * i / n, top)
         if h:
             return {"blocked_by": h, "clear_turn_deg": round(math.degrees(turn * (i - 1) / n), 1), "clear_forward_m": 0.0}
     yaw += turn
     n = int(abs(dist) / 0.03) + 1
     for i in range(1, n + 1):
         d = dist * i / n
-        h = _drive_hits(pos + 100 * d * np.array([math.cos(yaw), math.sin(yaw), 0.0]), yaw)
+        h = _drive_hits(pos + 100 * d * np.array([math.cos(yaw), math.sin(yaw), 0.0]), yaw, top)
         if h:
             return {"blocked_by": h, "clear_turn_deg": round(math.degrees(turn), 1),
                     "clear_forward_m": round(dist * (i - 1) / n, 2)}
@@ -1390,6 +1397,7 @@ async def _drive_prepare():
             yg = get_physx_interface().get_rigidbody_transformation(YOGURT)
             tl.stop()
             await frames(3)
+        builtins._MMR_BACK = None
         apply_preplay_overrides(anchor=False)
         _setup_drive_graph()
         builtins._MMR_DRIVE_READY = True
@@ -1463,6 +1471,69 @@ async def _drive_move(turn, dist, out, gap0, vmax=DRIVE_V):
     return True
 
 
+def _arc_pose(c, r, d, a, z):
+    """Chassis position (cm) and heading at angle `a` of a circle driven in direction d (+1 = left)."""
+    return np.array([c[0] + r * math.cos(a), c[1] + r * math.sin(a), z]), a + d * math.pi / 2
+
+
+def _arc_hits(c, r, d, a0, sweep, z, step_rad):
+    """First obstacles on the arc, as (swept angle that is still free, obstacles), or None."""
+    n = max(1, math.ceil(sweep / step_rad))
+    for i in range(n + 1):
+        h = _drive_hits(*_arc_pose(c, r, d, a0 + d * sweep * i / n, z), GRID_Z[1])
+        if h:
+            return sweep * max(0, i - 1) / n, h
+    return None
+
+
+async def _drive_arc(c, r, d, sweep, out, gap0, vmax):
+    """Drive `sweep` (rad) along the circle of centre c and radius r (cm), forward, turning left
+    (d = 1) or right (d = -1). The robot must already stand on it, heading along it. Closed loop
+    like _drive_move."""
+    c, R = np.array(c[:2], float), r / 100.0
+    rel = _amr_pose()[0][:2] - c
+    last, done, v, worst = math.atan2(rel[1], rel[0]), 0.0, 0.0, 0.0
+    best, t_best = None, time.perf_counter()
+    try:
+        while True:
+            pos, yaw, _ = _amr_pose()
+            rel = pos[:2] - c
+            a = math.atan2(rel[1], rel[0])
+            done += d * _wrap(a - last)
+            last = a
+            rem = (sweep - done) * R                                  # m left to drive
+            off = float(np.linalg.norm(rel)) / 100.0 - R              # m, + = outside the circle
+            worst = max(worst, abs(off))
+            if abs(_arm_gap() - gap0) > 1.0:
+                out["reason"] = "ARM_DETACHED"
+                return False
+            if rem <= DRIVE_TOL_M:
+                break
+            look = 6.0 + 100.0 * max(0.0, v - DRIVE_V)
+            if rem > look / 100.0:
+                p2, y2 = _arc_pose(c, 100.0 * (R + off), d, a + d * look / r, pos[2])
+                ahead = _drive_hits(p2, y2)
+                if ahead:
+                    out.update(reason="BLOCKED", moved=True, blocked_by=ahead)
+                    return False
+            if best is None or rem < best - DRIVE_TOL_M / 2:
+                best, t_best = rem, time.perf_counter()
+            elif time.perf_counter() - t_best > 6.0:
+                out["reason"] = "STALLED"
+                return False
+            v = min(vmax, max(DRIVE_V_MIN, 1.2 * rem), v + DRIVE_DV)
+            head = a + d * (math.pi / 2 + min(max(1.5 * off, -0.25), 0.25))       # lean back onto the circle
+            w = d * v / R + min(max(2.0 * _wrap(head - yaw), -0.4), 0.4)
+            _drive_cmd(v, w)
+            await step(2)
+    finally:
+        out["swept_deg"] = round(math.degrees(done), 1)
+        out["off_path_cm"] = round(100 * worst, 1)                    # largest distance from the circle
+    _drive_cmd(0, 0)
+    await step(30)
+    return True
+
+
 async def _drive_run(job, out):
     """Common frame of every AMR motion: prepare, run `job(out, gap0)`, always stop the wheels."""
     t0 = time.perf_counter()
@@ -1500,16 +1571,26 @@ async def _drive_run(job, out):
         out["duration_s"] = round(time.perf_counter() - t0, 1)
 
 
-async def drive_main(forward_m, turn_deg, out):
-    """Turn in place, then go straight. Fills `out`; returns True on success."""
-    async def job(out, gap0):
-        p0, y0, _ = _amr_pose()
-        b = _path_blocked(p0, y0, math.radians(turn_deg), forward_m)
-        if b:
-            out.update(reason="BLOCKED", moved=False, **b)
-            return False
-        return await _drive_move(math.radians(turn_deg), forward_m, out, gap0)
-    return await _drive_run(job, out)
+async def _move_job(forward_m, turn_deg, out, gap0):
+    """Turn in place, then go straight."""
+    p0, y0, _ = _amr_pose()
+    b = _path_blocked(p0, y0, math.radians(turn_deg), forward_m)
+    if b:
+        out.update(reason="BLOCKED", moved=False, **b)
+        return False
+    return await _drive_move(math.radians(turn_deg), forward_m, out, gap0)
+
+
+async def _arc_job(radius_m, angle_deg, out, gap0):
+    """Drive a curve forward: angle_deg along a circle of radius_m, + = to the left."""
+    p, yaw, _ = _amr_pose()
+    d, r, sweep = (1 if angle_deg > 0 else -1), 100.0 * radius_m, math.radians(abs(angle_deg))
+    c = p[:2] + r * d * np.array([-math.sin(yaw), math.cos(yaw)])
+    b = _arc_hits(c, r, d, yaw - d * math.pi / 2, sweep, p[2], 0.05 / radius_m)
+    if b:
+        out.update(reason="BLOCKED", moved=False, blocked_by=b[1], clear_angle_deg=round(math.degrees(d * b[0]), 1))
+        return False
+    return await _drive_arc(c, r, d, sweep, out, gap0, min(ARC_V, 0.6 * radius_m))
 
 
 # ------------------------------------------------------------- named places --
@@ -1522,18 +1603,27 @@ GRID_Z = (4.0, 100.0)            # table tops count: the robot never drives unde
 NAV_CLEAR_CM = 54.0              # outline radius 50.2 (with DRIVE_MARGIN_CM) + 3.5 grid error
 NAV_V = 0.5                      # m/s
 NAV_MAX_GAP_CM = 150.0           # a goal farther than this from the target is no arrival
+ARC_V, ARC_V_TIGHT = 0.4, 0.25   # m/s along a curve; the second one where there is little room
+LAP_R_MAX_CM = 260.0             # widest lap around a place
+LAP_MARGIN_CM = (4.0, 12.0)      # room to keep on both sides of a lap: at least, at most
+LAPS_MAX = 5
 PLACE_KINDS = (("table", r"^(mid_table|corner_table)"), ("chair", r"^Chair_"), ("bar", r"^bar_asm$"),
                ("door", r"^bar_door_asm$"), ("window", r"^Window_Group"))
 
 
 def places():
     """{id: {kind, prims, rect}} of the furniture, numbered by distance from the start pose, so
-    the ids do not change when the robot moves."""
+    the ids do not change when the robot moves. The rects are read again on every call: furniture
+    can be moved in the GUI."""
     st, sid = stage(), omni.usd.get_context().get_stage_id()
     c = getattr(builtins, "_MMR_PLACES", None)
-    if c is not None and c[0] == sid:
-        return c[1]
     bb = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render"])
+    if c is not None and c[0] == sid:
+        for f in c[1].values():
+            r = bb.ComputeWorldBound(st.GetPrimAtPath(f["prims"][0])).ComputeAlignedRange()
+            if not r.IsEmpty():
+                f["rect"] = [r.GetMin()[0], r.GetMin()[1], r.GetMax()[0], r.GetMax()[1]]
+        return c[1]
     p0, found = _amr_start()[0], []
     for prim in st.GetPrimAtPath("/root/RoomScene").GetChildren():
         kind = next((k for k, rx in PLACE_KINDS if _re.search(rx, prim.GetName())), None)
@@ -1568,6 +1658,8 @@ def _match_place(target):
     t = _re.sub(r"^(go_)?(to_)?(the_)?(nearest_|closest_)?", "", t)
     if t in ("start", "home", "start_pose"):
         return "start"
+    if t in ("back", "previous", "where_you_were"):
+        return "back"
     pl = places()
     if t in pl:
         return [t]
@@ -1660,103 +1752,274 @@ def _route(clear, start):
     return cost.reshape(ok.shape), path
 
 
-async def goto_main(target, ids, out):
-    """Drive to the nearest reachable place of `ids` (or to the start pose) and face it."""
-    async def leave(clear, out, gap0):
-        """Back (or go) straight out of a spot that is too tight to turn in."""
-        p, yaw, _ = _amr_pose()
-        if clear[_cell(p)] >= NAV_CLEAR_CM:
-            return True
-        u = np.array([math.cos(yaw), math.sin(yaw)])
-        for k in range(1, 31):
-            for d in (-0.05 * k, 0.05 * k):
-                if (clear[_cell(p[:2] + 100 * d * u)] >= NAV_CLEAR_CM + 2 and _path_blocked(p, yaw, 0.0, d) is None):
-                    return await _drive_move(0.0, d, out, gap0)
-        out.update(reason="BLOCKED", moved=False, blocked_by=_drive_hits(p, yaw) or ["no room to turn"])
-        return False
+async def _nav_map():
+    """(occupied cells, clearance in cm of every cell)."""
+    from scipy.ndimage import distance_transform_edt as edt
+    occ, shape = await _nav_grid()
+    blocked = np.zeros(shape, bool)
+    for c in occ:
+        blocked[c] = True
+    blocked[0, :] = blocked[-1, :] = blocked[:, 0] = blocked[:, -1] = True
+    return occ, edt(~blocked) * GRID_CM
 
-    async def job(out, gap0):
-        from scipy.ndimage import distance_transform_edt as edt
-        occ, shape = await _nav_grid()
-        blocked = np.zeros(shape, bool)
-        for c in occ:
-            blocked[c] = True
-        blocked[0, :] = blocked[-1, :] = blocked[:, 0] = blocked[:, -1] = True
-        clear = edt(~blocked) * GRID_CM
-        if not await leave(clear, out, gap0):
-            return False
-        pos, yaw, _ = _amr_pose()
-        cost, path = _route(clear, pos)
-        await frames(1)
-        reach = np.isfinite(cost)
-        dock = None
-        if ids == "start":
-            p1, y1 = _amr_start()
-            u = np.array([math.cos(y1), math.sin(y1)])
-            for k in range(0, 31):                    # drive the last part straight in
-                c = _cell(p1[:2] - 5.0 * k * u)
-                if reach[c] and _path_blocked(np.array([*(p1[:2] - 5.0 * k * u), p1[2]]), y1, 0.0, 0.05 * k) is None:
-                    dock = (p1[:2], y1)
-                    goal = c
-                    break
-            if dock is None:
-                out.update(reason="UNREACHABLE", moved=False)
-                return False
-            way = path(goal)
-            way = way[:-1] + [p1[:2] - 5.0 * k * u]
-        else:
-            best = None
-            for pid in ids:
-                pre = tuple(x + "/" for x in places()[pid]["prims"])
-                mine = np.zeros(shape, bool)
-                for c, hits in occ.items():
-                    if any((h + "/").startswith(pre) for h in hits):
-                        mine[c] = True
-                if not mine.any():
-                    continue
-                gap, near = edt(~mine, return_indices=True)
-                gap = gap * GRID_CM
-                g0 = float(gap[_cell(pos)])
-                gmin = float(gap[reach].min())
-                if gmin > NAV_MAX_GAP_CM or (best and g0 >= best[0]):
-                    continue
-                cand = np.where(reach & (gap <= gmin + 5.0), cost, np.inf)
-                goal = np.unravel_index(int(np.argmin(cand)), shape)
-                best = (g0, pid, goal, float(gap[goal]), _center((near[0][goal], near[1][goal])))
-            if best is None:
-                out.update(reason="UNREACHABLE", moved=False)
-                return False
-            _, pid, goal, _, face = best
-            out["place"] = pid
-            way = path(goal)
-        out["path_m"] = round(sum(float(np.linalg.norm(b - a)) for a, b in zip([pos[:2]] + way, way)) / 100.0, 2)
-        out["waypoints"] = len(way)
-        for wp in way:
-            p, yaw, _ = _amr_pose()
-            d = wp - p[:2]
-            dist = float(np.linalg.norm(d)) / 100.0
-            if dist < 0.03:
-                continue
-            if not await _drive_move(_wrap(math.atan2(d[1], d[0]) - yaw), dist, out, gap0, NAV_V):
-                return False
-        p, yaw, _ = _amr_pose()
-        if dock:
-            if not await _drive_move(_wrap(dock[1] - yaw), 0.0, out, gap0):
-                return False
-            p, yaw, _ = _amr_pose()
-            d = float((dock[0] - p[:2]) @ np.array([math.cos(dock[1]), math.sin(dock[1])])) / 100.0
-            return abs(d) < DRIVE_TOL_M or await _drive_move(_wrap(dock[1] - yaw), d, out, gap0)
-        d = face - p[:2]
-        if not await _drive_move(_wrap(math.atan2(d[1], d[0]) - yaw), 0.0, out, gap0):
-            return False
-        out["gap_m"] = round(float(gap_of(occ, out["place"], _amr_pose()[0])) / 100.0, 2)
+
+async def _leave(clear, out, gap0):
+    """Back (or go) straight out of a spot that is too tight to turn in."""
+    p, yaw, _ = _amr_pose()
+    if clear[_cell(p)] >= NAV_CLEAR_CM:
         return True
+    u = np.array([math.cos(yaw), math.sin(yaw)])
+    for k in range(1, 31):
+        for d in (-0.05 * k, 0.05 * k):
+            if (clear[_cell(p[:2] + 100 * d * u)] >= NAV_CLEAR_CM + 2 and _path_blocked(p, yaw, 0.0, d) is None):
+                return await _drive_move(0.0, d, out, gap0)
+    out.update(reason="BLOCKED", moved=False, blocked_by=_drive_hits(p, yaw) or ["no room to turn"])
+    return False
 
-    def gap_of(occ, pid, p):
-        """Chassis centre to the nearest occupied cell of the place (cm)."""
-        pre = tuple(x + "/" for x in places()[pid]["prims"])
-        return min(np.linalg.norm(_center(c) - p[:2]) for c, hits in occ.items()
-                   if any((h + "/").startswith(pre) for h in hits))
+
+async def _follow(way, out, gap0):
+    """Drive the waypoints (cm), turning in place at each."""
+    pts = [_amr_pose()[0][:2]] + way
+    out["path_m"] = round(sum(float(np.linalg.norm(b - a)) for a, b in zip(pts, way)) / 100.0, 2)
+    out["waypoints"] = len(way)
+    for wp in way:
+        p, yaw, _ = _amr_pose()
+        d = wp - p[:2]
+        dist = float(np.linalg.norm(d)) / 100.0
+        if dist < 0.03:
+            continue
+        if not await _drive_move(_wrap(math.atan2(d[1], d[0]) - yaw), dist, out, gap0, NAV_V):
+            return False
+    return True
+
+
+def _cells_of(occ, pid):
+    """Occupied cells of a place."""
+    pre = tuple(x + "/" for x in places()[pid]["prims"])
+    return [c for c, hits in occ.items() if any((h + "/").startswith(pre) for h in hits)]
+
+
+async def _pose_job(p1, y1, out, gap0):
+    """Drive to a chassis pose (cm, yaw); the last part goes straight in."""
+    _, clear = await _nav_map()
+    if not await _leave(clear, out, gap0):
+        return False
+    cost, path = _route(clear, _amr_pose()[0])
+    await frames(1)
+    u = np.array([math.cos(y1), math.sin(y1)])
+    # from behind the pose; from in front of it only where that is the way out
+    for k in sorted(range(-30, 31), key=lambda k: (k < 0, abs(k))):
+        q = p1[:2] - 5.0 * k * u
+        if np.isfinite(cost[_cell(q)]) and _path_blocked(np.array([*q, p1[2]]), y1, 0.0, 0.05 * k) is None:
+            break
+    else:
+        out.update(reason="UNREACHABLE", moved=False)
+        return False
+    if not await _follow(path(_cell(q))[:-1] + [q], out, gap0):
+        return False
+    if not await _drive_move(_wrap(y1 - _amr_pose()[1]), 0.0, out, gap0):
+        return False
+    p, yaw, _ = _amr_pose()
+    d = float((p1[:2] - p[:2]) @ u) / 100.0
+    return abs(d) < DRIVE_TOL_M or await _drive_move(_wrap(y1 - yaw), d, out, gap0)
+
+
+async def _point_job(x, y, heading, out, gap0):
+    """Drive to a point of the scene (cm), and turn to `heading` (rad) if one is given."""
+    q = np.array([x, y])
+    if not (GRID_X[0] < x < GRID_X[1] and GRID_Y[0] < y < GRID_Y[1]):
+        out.update(reason="UNREACHABLE", moved=False, error="outside the room", room_m={
+            "x": [v / 100.0 for v in GRID_X], "y": [v / 100.0 for v in GRID_Y]})
+        return False
+    occ, clear = await _nav_map()
+    p, yaw, _ = _amr_pose()
+    # look at the target first: nothing moves if it is no place to stand
+    ok = clear >= NAV_CLEAR_CM
+    start = _cell(p)
+    if not ok[start]:                              # tight spot: plan from the nearest open cell
+        I = np.argwhere(ok)
+        start = tuple(int(v) for v in I[np.argmin(((I - np.array(start)) ** 2).sum(1))])
+    cost, _ = _route(clear, _center(start))
+    await frames(1)
+    reach = np.isfinite(cost)
+    if not reach[_cell(q)]:
+        I = np.argwhere(reach)
+        n = _center(tuple(I[np.argmin(((I - np.array(_cell(q))) ** 2).sum(1))]))
+        near = min(occ, key=lambda c: float(np.linalg.norm(_center(c) - q)))
+        out.update(reason="UNREACHABLE", moved=False, nearest_free={"x_m": round(float(n[0]) / 100.0, 2),
+                                                                    "y_m": round(float(n[1]) / 100.0, 2)},
+                   distance_to_it_m=round(float(np.linalg.norm(n - q)) / 100.0, 2), obstacle=sorted(occ[near])[0],
+                   obstacle_distance_m=round(float(np.linalg.norm(_center(near) - q)) / 100.0, 2))
+        return False
+    if not await _leave(clear, out, gap0):
+        return False
+    _, path = _route(clear, _amr_pose()[0])
+    if not await _follow(path(_cell(q))[:-1] + [q], out, gap0):
+        return False
+    return heading is None or await _drive_move(_wrap(heading - _amr_pose()[1]), 0.0, out, gap0)
+
+
+async def _goto_job(ids, out, gap0):
+    """Drive to the nearest reachable place of `ids` and face it."""
+    from scipy.ndimage import distance_transform_edt as edt
+    occ, clear = await _nav_map()
+    if not await _leave(clear, out, gap0):
+        return False
+    pos = _amr_pose()[0]
+    cost, path = _route(clear, pos)
+    await frames(1)
+    reach, best = np.isfinite(cost), None
+    for pid in ids:
+        mine = np.zeros(clear.shape, bool)
+        for c in _cells_of(occ, pid):
+            mine[c] = True
+        if not mine.any():
+            continue
+        gap, near = edt(~mine, return_indices=True)
+        gap = gap * GRID_CM
+        g0 = float(gap[_cell(pos)])
+        gmin = float(gap[reach].min())
+        if gmin > NAV_MAX_GAP_CM or (best and g0 >= best[0]):
+            continue
+        cand = np.where(reach & (gap <= gmin + 5.0), cost, np.inf)
+        goal = np.unravel_index(int(np.argmin(cand)), clear.shape)
+        best = (g0, pid, goal, _center((near[0][goal], near[1][goal])))
+    if best is None:
+        out.update(reason="UNREACHABLE", moved=False)
+        return False
+    _, pid, goal, face = best
+    out["place"] = pid
+    if not await _follow(path(goal), out, gap0):
+        return False
+    p, yaw, _ = _amr_pose()
+    d = face - p[:2]
+    if not await _drive_move(_wrap(math.atan2(d[1], d[0]) - yaw), 0.0, out, gap0):
+        return False
+    p = _amr_pose()[0][:2]
+    out["gap_m"] = round(float(min(np.linalg.norm(_center(c) - p) for c in _cells_of(occ, pid))) / 100.0, 2)
+    return True
+
+
+def _lap_circles(rect, z, dirs):
+    """Circles around a place that the robot can drive all the way, roomiest first:
+    [(margin, centre, radius, direction)] in cm. The margin is free on both sides."""
+    c = np.array([(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2])
+    r0, dr, found = max(rect[2] - rect[0], rect[3] - rect[1]) / 2 + 20.0, 4.0, []
+    for d in dirs:
+        run = []                                   # the innermost band of free radii
+        for r in np.arange(r0, LAP_R_MAX_CM, dr):
+            if _arc_hits(c, r, d, 0.0, 2 * math.pi, z, math.radians(5)) is None:
+                run.append(float(r))
+            elif len(run) > 1:
+                break
+            else:
+                run = []
+        m = min((run[-1] - run[0]) / 2, LAP_MARGIN_CM[1]) if run else 0.0
+        r = run[0] + m if run else 0.0
+        if m >= LAP_MARGIN_CM[0] and _arc_hits(c, r, d, 0.0, 2 * math.pi, z, math.radians(2)) is None:
+            found.append((m, c, r, d))
+    return sorted(found, key=lambda x: -x[0])
+
+
+def _lap_entry(cost, c, r, d, z):
+    """Cheapest way onto the circle: a point where the robot can turn, then straight along the
+    tangent. (point, heading, straight cm), or None."""
+    cand = []
+    for deg in range(0, 360, 5):
+        q, yaw = _arc_pose(c, r, d, math.radians(deg), z)
+        u = np.array([math.cos(yaw), math.sin(yaw)])
+        for back in range(0, 151, 10):
+            p = q[:2] - back * u
+            k = cost[_cell(p)]
+            if np.isfinite(k):
+                cand.append((float(k) + back, deg, back, p, yaw))
+                break
+    for _, _, back, p, yaw in sorted(cand, key=lambda x: x[:3]):
+        if _path_blocked(np.array([*p, z]), yaw, 0.0, back / 100.0, GRID_Z[1]) is None:
+            return p, yaw, back
+    return None
+
+
+async def _circle_job(ids, laps, dirs, out, gap0):
+    """Drive `laps` laps around the nearest place of `ids` that has room all the way round."""
+    pos = _amr_pose()[0]
+    pl, skipped = places(), []
+    for pid in sorted(ids, key=lambda k: _rect_gap(pl[k]["rect"], pos)):
+        circles = _lap_circles(pl[pid]["rect"], pos[2], dirs)
+        await frames(1)
+        if circles:
+            break
+        skipped.append(pid)
+    out["skipped_no_room"] = skipped              # nearer places that cannot be circled
+    if len(skipped) == len(ids):
+        ok = [k for k, f in pl.items() if f["kind"] == "table" and k not in ids and _lap_circles(f["rect"], pos[2], dirs)]
+        out.update(reason="NO_ROOM", moved=False, can_circle=ok)
+        return False
+    _, clear = await _nav_map()
+    if not await _leave(clear, out, gap0):
+        return False
+    cost, path = _route(clear, _amr_pose()[0])
+    await frames(1)
+    for m, c, r, d in circles:
+        entry = _lap_entry(cost, c, r, d, pos[2])
+        if entry:
+            break
+    else:
+        out.update(reason="UNREACHABLE", moved=False)
+        return False
+    p, yaw, back = entry
+    out.update(place=pid, laps=laps, direction="counterclockwise" if d > 0 else "clockwise",
+               radius_m=round(float(r) / 100.0, 2))
+    if not await _follow(path(_cell(p))[:-1] + [p], out, gap0):
+        return False
+    if not await _drive_move(_wrap(yaw - _amr_pose()[1]), back / 100.0, out, gap0):
+        return False
+    return await _drive_arc(c, r, d, 2 * math.pi * laps, out, gap0, ARC_V if m >= 8.0 else ARC_V_TIGHT)
+
+
+async def steps_main(steps, out):
+    """Run the checked steps [(kind, args, requested)] in order; stop at the first that fails.
+    One step reports straight into `out`, several into out["steps"]."""
+    async def job(out, gap0):
+        before = getattr(builtins, "_MMR_BACK", None)            # where the previous command began
+        p, yaw, _ = _amr_pose()
+        builtins._MMR_BACK = here = (p, yaw)
+        many = len(steps) > 1
+        if many:
+            out["steps"] = []
+        for i, (kind, args, req) in enumerate(steps):
+            o = out
+            if many:
+                o = {"step": i + 1, "requested": req, "status": "running"}
+                out["steps"].append(o)
+            if kind == "move":
+                ok = await _move_job(*args, o, gap0)
+            elif kind == "arc":
+                ok = await _arc_job(*args, o, gap0)
+            elif kind == "circle":
+                ok = await _circle_job(*args, o, gap0)
+            elif kind == "point":
+                ok = await _point_job(*args, o, gap0)
+            elif args[0] == "start":
+                ok = await _pose_job(*_amr_start(), o, gap0)
+            elif args[0] == "back":
+                to = here if i else before
+                if to is None:
+                    o.update(reason="UNREACHABLE", moved=False, error="no earlier position to go back to")
+                    ok = False
+                else:
+                    ok = await _pose_job(*to, o, gap0)
+            else:
+                ok = await _goto_job(*args, o, gap0)
+            if many:
+                o.update(status="done", success=ok, amr=amr_offset())
+                if ok:
+                    o["reason"] = "OK"
+                else:
+                    out.update(reason=o.get("reason", "FAILED"), failed_step=i + 1)
+            if not ok:
+                return False
+        return True
     return await _drive_run(job, out)
 
 
@@ -1770,7 +2033,7 @@ import re as _re
 
 
 class MmrApi:
-    VERSION = "0.3.0"
+    VERSION = "0.4.0"
 
     def _err(self, msg, **kw):
         return {"ok": False, "error": msg, **kw}
@@ -1865,7 +2128,7 @@ class MmrApi:
         if getattr(builtins, "_MMR_RESET_BUSY", False):
             return self._err("reset already pending")
         cx, cy = _clamp_offset(float(dx_cm), float(dy_cm))
-        builtins._MMR_RESET_BUSY = True
+        builtins._MMR_RESET_BUSY, builtins._MMR_BACK = True, None
 
         async def _do():
             try:
@@ -1906,10 +2169,45 @@ class MmrApi:
             builtins._SO101_TASK.add_done_callback(w._done)
         return {"ok": True, "run_id": builtins._MMR_RUN_ID, "yogurt_offset_cm": [round(dx, 2), round(dy, 2)]}
 
-    def start_drive(self, forward_m=0.0, turn_deg=0.0):
-        """Drive the AMR: turn in place (+ = left), then go straight (+ = forward).
-        Returns at once; poll drive_result()."""
-        f, t = float(forward_m), float(turn_deg)
+    def _check_step(self, s):
+        """One step dict -> (kind, args, requested), or an error dict. Nothing moves here."""
+        do = s.get("do")
+        if do == "drive":
+            f, t = float(s.get("forward_m", 0.0)), float(s.get("turn_deg", 0.0))
+            if not (math.isfinite(f) and math.isfinite(t)) or (f == 0 and t == 0):
+                return self._err("give a forward distance (m) and/or a turn (deg)")
+            if abs(f) > DRIVE_MAX_M or abs(t) > DRIVE_MAX_TURN_DEG:
+                return self._err(f"limit per command: {DRIVE_MAX_M:g} m and {DRIVE_MAX_TURN_DEG:g} deg")
+            return "move", (f, t), {"forward_m": f, "turn_deg": t}
+        if do == "arc":
+            r, a = float(s.get("radius_m", 1.0)), float(s.get("angle_deg", 0.0))
+            if not (0.3 <= r <= 5.0 and 0 < abs(a) <= 360.0):
+                return self._err("arc needs a radius of 0.3 to 5 m and an angle up to 360 deg (+ = left, - = right)")
+            return "arc", (r, a), {"radius_m": r, "angle_deg": a}
+        if do not in ("goto", "circle"):
+            return self._err(f"unknown action {do!r}", actions=["goto", "circle", "drive", "arc"])
+        if do == "goto" and s.get("place") is None:
+            x, y, h = float(s["x_m"]), float(s["y_m"]), s.get("heading_deg")
+            if not all(math.isfinite(v) for v in (x, y, float(h or 0.0))):
+                return self._err("give x and y in m")
+            return ("point", (100.0 * x, 100.0 * y, None if h is None else math.radians(float(h))),
+                    {"x_m": x, "y_m": y, "heading_deg": h})
+        target = str(s.get("place"))
+        ids = _match_place(target)
+        if not ids or (do == "circle" and isinstance(ids, str)):
+            return self._err(f"unknown place {target!r}", kinds=[k for k, _ in PLACE_KINDS] + ["start", "back"],
+                             ids=[k for k in places() if not k.startswith("chair")])
+        if do == "goto":
+            return "goto", (ids,), {"goto": target}
+        n, way = int(s.get("laps", 1)), s.get("direction")
+        dirs = {None: (1, -1), "counterclockwise": (1,), "clockwise": (-1,)}.get(way)
+        if dirs is None or not 1 <= n <= LAPS_MAX:
+            return self._err(f"circle takes 1 to {LAPS_MAX} laps, clockwise or counterclockwise")
+        return "circle", (ids, n, dirs), {"circle": target, "laps": n, "direction": way}
+
+    def start_steps(self, steps):
+        """Run movement steps in order, e.g. [{"do": "circle", "place": "table"}, {"do": "goto",
+        "place": "back"}]. All are checked first. Returns at once; poll drive_result()."""
         if task_running():
             return self._err("task already running")
         if getattr(builtins, "_MMR_RESET_BUSY", False):
@@ -1917,11 +2215,23 @@ class MmrApi:
         st = stage()
         if st is None or not st.GetPrimAtPath(DRIVE_GRAPH).IsValid():
             return self._err("stage not loaded")
-        if not (math.isfinite(f) and math.isfinite(t)) or (f == 0 and t == 0):
-            return self._err("give a forward distance (m) and/or a turn (deg)")
-        if abs(f) > DRIVE_MAX_M or abs(t) > DRIVE_MAX_TURN_DEG:
-            return self._err(f"limit per command: {DRIVE_MAX_M:g} m and {DRIVE_MAX_TURN_DEG:g} deg")
-        return self._launch(drive_main, (f, t), {"forward_m": f, "turn_deg": t})
+        if not 1 <= len(steps) <= 20:
+            return self._err("give 1 to 20 steps")
+        plan = []
+        for i, s in enumerate(steps):
+            try:
+                c = self._check_step(s)
+            except (KeyError, TypeError, ValueError) as e:
+                c = self._err(f"bad value: {e}")
+            if isinstance(c, dict):
+                return {**c, "step": i + 1} if len(steps) > 1 else c
+            plan.append(c)
+        return self._launch(steps_main, (plan,), plan[0][2] if len(plan) == 1 else [c[2] for c in plan])
+
+    def start_drive(self, forward_m=0.0, turn_deg=0.0):
+        """Drive the AMR: turn in place (+ = left), then go straight (+ = forward).
+        Returns at once; poll drive_result()."""
+        return self.start_steps([{"do": "drive", "forward_m": forward_m, "turn_deg": turn_deg}])
 
     @staticmethod
     def _launch(fn, args, requested):
@@ -1950,23 +2260,12 @@ class MmrApi:
         kinds = {k: sum(x["kind"] == k for x in rows) for k, _ in PLACE_KINDS}
         # the chairs are many: list them only when asked for
         rows = [x for x in rows if (x["kind"] == kind if kind else x["kind"] != "chair")]
-        return {"ok": True, "kinds": {**kinds, "start": 1}, "places": rows, "amr": amr_offset()}
+        return {"ok": True, "kinds": {**kinds, "start": 1, "back": 1}, "places": rows, "amr": amr_offset()}
 
     def start_goto(self, target):
-        """Drive to a place: an id from places(), a kind (= its nearest one) or 'start'.
-        Returns at once; poll drive_result()."""
-        if task_running():
-            return self._err("task already running")
-        if getattr(builtins, "_MMR_RESET_BUSY", False):
-            return self._err("reset pending, retry in a moment")
-        st = stage()
-        if st is None or not st.GetPrimAtPath(DRIVE_GRAPH).IsValid():
-            return self._err("stage not loaded")
-        ids = _match_place(target)
-        if not ids:
-            return self._err(f"unknown place {target!r}", kinds=[k for k, _ in PLACE_KINDS] + ["start"],
-                             ids=[k for k in places() if not k.startswith("chair")])
-        return self._launch(goto_main, (target, ids), {"goto": str(target)})
+        """Drive to a place: an id from places(), a kind (= its nearest one), 'start', or 'back'
+        (where the robot was before its last move). Returns at once; poll drive_result()."""
+        return self.start_steps([{"do": "goto", "place": target}])
 
     def drive_result(self):
         t = getattr(builtins, "_MMR_DRIVE_TASK", None)
@@ -1990,6 +2289,7 @@ class MmrApi:
         """Stop the timeline: PhysX restores every body to its authored pose (arm at HOME)."""
         if task_running():
             return self._err("task running: call stop first")
+        builtins._MMR_BACK = None
         omni.timeline.get_timeline_interface().stop()
         return {"ok": True}
 

@@ -13,8 +13,15 @@ JSON object on stdout and exits 0 on success, 1 on error.
   mmr.py result                        result of the current / last run
   mmr.py drive [--forward M] [--turn DEG]   drive the AMR: turn (+ = left), then straight (+ = forward)
   mmr.py places [--kind KIND]          places `goto` accepts, nearest first (chairs: --kind chair)
-  mmr.py goto PLACE                    drive to a place id, a kind (nearest one) or `start`
-  mmr.py wait                          wait for the running drive / goto, then print its result
+  mmr.py goto PLACE                    drive to a place id, a kind (nearest one), `start`, or `back`
+                                       (= where the robot was before its last move)
+  mmr.py goto --x M --y M [--heading DEG]   drive to scene coordinates (the X / Y shown in Isaac Sim, in m)
+  mmr.py circle PLACE [--laps N] [--dir clockwise|counterclockwise] [--back]
+                                       drive around a place; --back: then return to where it was
+  mmr.py arc --angle DEG [--radius M]  drive a curve forward (+ = to the left)
+  mmr.py do "STEP" "STEP" ...          run several goto / circle / drive / arc steps in order, e.g.
+                                       do "circle table" "goto door" "goto start"
+  mmr.py wait                          wait for the running movement, then print its result
   mmr.py stop                          cancel the running task, pause the sim
   mmr.py home                          reset the scene (arm back to HOME, AMR back to its start)
 
@@ -24,6 +31,8 @@ Standard library only.
 import argparse
 import json
 import os
+import re
+import shlex
 import socket
 import sys
 import time
@@ -102,6 +111,45 @@ def wait_until(pred, timeout, poll):
         time.sleep(poll)
 
 
+MOVES = ("drive", "goto", "circle", "arc")
+
+
+def steps_of(a):
+    """Parsed movement command -> steps for mmr_api.start_steps()."""
+    if a.cmd == "drive":
+        return [{"do": "drive", "forward_m": a.forward, "turn_deg": a.turn}]
+    if a.cmd == "arc":
+        return [{"do": "arc", "radius_m": a.radius, "angle_deg": a.angle}]
+    if a.cmd == "goto":
+        text = " ".join(a.place)
+        xy = re.fullmatch(r"\(?\s*(-?[\d.]+)\s*m?\s*[,\s]\s*(-?[\d.]+)\s*m?\s*\)?", text)     # "goto 3.0, 2.42"
+        if xy and a.x is None and a.y is None:
+            a.x, a.y, text = float(xy[1]), float(xy[2]), ""
+        if bool(text) == (a.x is not None or a.y is not None) or (a.x is None) != (a.y is None):
+            raise KitError("goto takes either a place, or --x and --y")
+        if text:
+            return [{"do": "goto", "place": text}]
+        return [{"do": "goto", "x_m": a.x, "y_m": a.y, "heading_deg": a.heading}]
+    r = [{"do": "circle", "place": " ".join(a.place), "laps": a.laps, "direction": a.dir}]
+    return r + [{"do": "goto", "place": "back"}] if a.back else r
+
+
+def parse_steps(ap, texts):
+    """The strings given to `do`, each written like a command of its own."""
+    out = []
+    for t in texts:
+        w = shlex.split(t)
+        if w and w[0] == "mmr.py":
+            w = w[1:]
+        if not w or w[0] not in MOVES:
+            raise KitError(f"bad step {t!r}: a step starts with one of {', '.join(MOVES)}")
+        try:
+            out += steps_of(ap.parse_args(w))
+        except SystemExit:
+            raise KitError(f"bad step {t!r}: write it like the command, e.g. \"goto door\" or \"drive --forward -0.5\"")
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -123,7 +171,23 @@ def main(argv=None):
     p = sub.add_parser("places")
     p.add_argument("--kind", default=None)
     p = sub.add_parser("goto")
-    p.add_argument("place", nargs="+", help="e.g. table, table_3, chair, bar, door, window, start")
+    p.add_argument("place", nargs="*", help="e.g. table, table_3, chair, bar, door, window, start, back")
+    p.add_argument("--x", type=float, default=None, help="scene X, m")
+    p.add_argument("--y", type=float, default=None, help="scene Y, m")
+    p.add_argument("--heading", type=float, default=None, help="with --x --y: final heading, deg (0 = as at the start)")
+    p.add_argument("--timeout", type=float, default=100.0)
+    p = sub.add_parser("circle")
+    p.add_argument("place", nargs="+", help="e.g. table (the nearest one with room around it), table_3")
+    p.add_argument("--laps", type=int, default=1)
+    p.add_argument("--dir", choices=("clockwise", "counterclockwise"), default=None)
+    p.add_argument("--back", action="store_true", help="afterwards return to where the robot was")
+    p.add_argument("--timeout", type=float, default=100.0)
+    p = sub.add_parser("arc")
+    p.add_argument("--angle", type=float, required=True, help="deg, positive = to the left")
+    p.add_argument("--radius", type=float, default=1.0, help="m")
+    p.add_argument("--timeout", type=float, default=100.0)
+    p = sub.add_parser("do")
+    p.add_argument("steps", nargs="+", metavar="STEP", help='e.g. "circle table" "goto door" "goto back"')
     p.add_argument("--timeout", type=float, default=100.0)
     p = sub.add_parser("wait")
     p.add_argument("--timeout", type=float, default=100.0)
@@ -175,16 +239,16 @@ def main(argv=None):
                             "hint": "check `mmr.py result`, or `mmr.py stop`"}
         elif a.cmd == "places":
             r = api(f"places({a.kind!r})")
-        elif a.cmd in ("drive", "goto", "wait"):
+        elif a.cmd in MOVES + ("do", "wait"):
             r = {"ok": True}
-            if a.cmd == "drive":
-                r = api(f"start_drive({a.forward!r}, {a.turn!r})")
-            elif a.cmd == "goto":
-                r = api(f"start_goto({' '.join(a.place)!r})")
+            if a.cmd != "wait":
+                steps = parse_steps(ap, a.steps) if a.cmd == "do" else steps_of(a)
+                r = api(f"start_steps({steps!r})")
             if r.get("ok"):
                 r = (wait_until(lambda: (lambda x: x if x.get("status") != "running" else None)(api("drive_result()")),
                                 a.timeout, 1.0)
-                     or {**api("drive_result()"), "hint": "still driving: run `mmr.py wait`, or `mmr.py stop`"})
+                     or {**api("drive_result()"), "hint": "still driving, this is normal: run `mmr.py wait` now "
+                                                          "(repeat until status is done), or `mmr.py stop`"})
         elif a.cmd == "result":
             r = api("result()")
         elif a.cmd == "stop":
